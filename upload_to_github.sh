@@ -89,6 +89,9 @@ if [ ! -d .git ]; then
   git init -b main
 fi
 
+# 部分网络环境下 GitHub 的 HTTP/2 连接不稳定，固定用 HTTP/1.1 更可靠
+git config http.version HTTP/1.1
+
 # 缺少 git 作者信息时，用 GitHub 账号信息补上（只写入本仓库）
 if ! git config user.name >/dev/null 2>&1; then
   login="$(gh api user --jq .login)"
