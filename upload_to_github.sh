@@ -126,7 +126,9 @@ else
     git remote add origin "https://github.com/$login/$REPO_NAME.git"
   else
     say "在 GitHub 创建仓库 $login/$REPO_NAME（$VISIBILITY）"
-    gh repo create "$REPO_NAME" "$VISIBILITY" --source=. --remote=origin --push
+    if ! gh repo create "$REPO_NAME" "$VISIBILITY" --source=. --remote=origin --push; then
+      die "创建/推送仓库失败。请检查网络和 gh 登录状态，然后重新运行本脚本。"
+    fi
     url="$(gh repo view --json url --jq .url)"
     say "完成：$url"
     exit 0
