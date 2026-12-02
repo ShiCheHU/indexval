@@ -6,9 +6,11 @@
 #   - 以后运行：commit 当前改动 → push 到已有 origin
 #
 # 用法：
-#   ./upload_to_github.sh                 # 仓库名默认 indexval，私有
-#   ./upload_to_github.sh my-repo         # 指定仓库名，私有
+#   ./upload_to_github.sh                       # 仓库名默认 indexval，私有
+#   ./upload_to_github.sh my-repo               # 指定仓库名，私有
 #   ./upload_to_github.sh my-repo --public
+#   ./upload_to_github.sh --with-reports        # 同时上传 reports/（约 97MB）
+#   ./upload_to_github.sh my-repo --private --with-reports
 #
 # 前置条件：
 #   - 已安装 git
@@ -16,14 +18,41 @@
 #   - 首次运行会调用 gh auth login 做浏览器登录
 #
 # 注意：
-#   - data/、reports/ 等生成目录由 .gitignore 排除，不会上传。
+#   - data/ 始终由 .gitignore 排除，不会上传。
+#   - reports/ 默认排除；加 --with-reports 才会强制加入。注意报告体积较大，
+#     且每次重新生成都会产生新的 Git blob，仓库会快速增长。
 #   - 不会 force push；如果远程已有历史，脚本会停下来提示你先 pull/rebase。
 # =============================================================================
 
 set -euo pipefail
 
-REPO_NAME="${1:-indexval}"
-VISIBILITY="${2:---private}"
+REPO_NAME=""
+VISIBILITY="--private"
+WITH_REPORTS=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --private|--public)
+      VISIBILITY="$arg"
+      ;;
+    --with-reports)
+      WITH_REPORTS=1
+      ;;
+    -*)
+      echo "未知参数：$arg" >&2
+      exit 2
+      ;;
+    *)
+      if [ -z "$REPO_NAME" ]; then
+        REPO_NAME="$arg"
+      else
+        echo "只能指定一个仓库名，多余参数：$arg" >&2
+        exit 2
+      fi
+      ;;
+  esac
+done
+REPO_NAME="${REPO_NAME:-indexval}"
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
@@ -94,11 +123,30 @@ if [ -f "估值.jpg" ] && ! git check-ignore -q "估值.jpg" 2>/dev/null; then
   printf '\033[1;33m提示：估值.jpg 会被提交；如果它包含个人信息，请先加入 .gitignore。\033[0m\n'
 fi
 
-say "添加文件（data/、reports/ 不会进入 Git）"
+say "添加文件（data/ 始终排除；reports/ 默认排除）"
 git add .
 
-if git ls-files --cached | grep -qE '^(data|reports)/'; then
-  die "检测到 data/ 或 reports/ 被加入暂存区。请先运行：git rm -r --cached data reports"
+if [ "$WITH_REPORTS" -eq 1 ]; then
+  if [ -d reports ] && [ -n "$(find reports -type f -print -quit 2>/dev/null)" ]; then
+    say "强制加入 reports/（约 $(du -sh reports | awk '{print $1}')）"
+    git add -f reports
+  else
+    say "reports/ 不存在或为空，跳过"
+  fi
+fi
+
+if git ls-files --cached | grep -qE '^data/'; then
+  die "检测到 data/ 被加入暂存区。请先运行：git rm -r --cached data"
+fi
+if git ls-files --cached | grep -qE '^reports/'; then
+  printf '\033[1;33m提示：reports/ 已在 Git 中，本次会一并提交（体积较大）。\033[0m\n'
+fi
+
+COMMIT_MSG="Update index valuation tool"
+INITIAL_MSG="Initial commit: index valuation tool"
+if [ "$WITH_REPORTS" -eq 1 ]; then
+  COMMIT_MSG="Update index valuation tool and reports"
+  INITIAL_MSG="Initial commit: index valuation tool and reports"
 fi
 
 # 提交
@@ -107,11 +155,11 @@ if git rev-parse --verify HEAD >/dev/null 2>&1; then
     say "没有新的改动需要提交"
   else
     say "提交改动"
-    git commit -m "Update index valuation tool"
+    git commit -m "$COMMIT_MSG"
   fi
 else
   say "创建首次提交"
-  git commit -m "Initial commit: index valuation tool"
+  git commit -m "$INITIAL_MSG"
 fi
 git branch -M main
 
