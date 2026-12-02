@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# 本地生成的数据与报告（体积大，且属于派生/第三方数据）
+data/
+reports/
+logs/
+
+# macOS
+.DS_Store
+
+# 本地编辑器/代理配置
+.claude/

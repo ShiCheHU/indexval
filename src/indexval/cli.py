@@ -1,0 +1,747 @@
+"""命令行入口。
+
+功能：
+    fetch   抓取指数行情/PE、PB/ROE、最新估值、成分权重与中美国债收益率，
+            写入本地。中证指数走中证官网；创业板/美股/港股走国证、Nasdaq、
+            HSI 行情 + 蛋卷估值。
+    report  读取本地数据，计算指标并生成静态 HTML 报告。
+    update  fetch + report（供 cron/launchd 定时调用）。
+    info    打印当前配置与本地数据状态。
+
+用法：
+    python -m indexval.cli fetch
+    python -m indexval.cli fetch --indices csi300,csi500 --no-weights
+    python -m indexval.cli report --method graham
+    python -m indexval.cli report --method composite --output-dir reports/composite
+    python -m indexval.cli update
+    python -m indexval.cli info
+
+参数文件：
+    默认读取项目根目录下 config/settings.yaml 与 config/indices.yaml；
+    可用 --settings 与 --indices-file 指定其他文件。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import pandas as pd
+
+from indexval.adapters.base import DataSourceError, HttpClient
+from indexval.adapters.cni import fetch_cni_index_history
+from indexval.adapters.csindex import (
+    fetch_index_perf,
+    fetch_indicator,
+    fetch_weights,
+)
+from indexval.adapters.danjuan import fetch_danjuan_valuation
+from indexval.adapters.hsi import fetch_hsi_index_history
+from indexval.adapters.nasdaq import fetch_nasdaq_history
+from indexval.adapters.rates import fetch_eastmoney_yields
+from indexval.compute.pipeline import IndexAnalysis, analyze_index
+from indexval.config import (
+    ALLOWED_METHODS,
+    ConfigError,
+    Settings,
+    load_indices,
+    load_settings,
+    select_indices,
+)
+from indexval.store import db
+from indexval.store.raw import archive_bytes, archive_json
+from indexval.viz.report import build_report
+
+LOGGER = logging.getLogger("indexval")
+
+
+def _configure_logging(verbose: bool = False) -> None:
+    """配置日志格式。
+
+    Args:
+        verbose: 是否输出 DEBUG 日志。
+
+    Returns:
+        None
+    """
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def _load_config(args: argparse.Namespace) -> tuple[Settings, list[Any]]:
+    """从命令行参数加载配置。
+
+    Args:
+        args: argparse 命名空间。
+
+    Returns:
+        (Settings, 指数配置列表)。
+    """
+    settings = load_settings(args.settings)
+    indices = load_indices(args.indices_file)
+    return settings, indices
+
+
+def _selected_indices(args: argparse.Namespace, indices: Sequence[Any]) -> list[Any]:
+    """根据命令行参数筛选指数。
+
+    Args:
+        args: argparse 命名空间（含 indices/include_disabled）。
+        indices: 全部指数配置。
+
+    Returns:
+        选中的指数列表。
+    """
+    ids = args.indices.split(",") if getattr(args, "indices", None) else None
+    return select_indices(
+        indices,
+        ids=ids,
+        include_disabled=bool(getattr(args, "include_disabled", False)),
+    )
+
+
+def _export_processed(analysis: IndexAnalysis, settings: Settings) -> None:
+    """把计算后的历史序列与最新指标保存到 data/processed。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+
+    Returns:
+        None
+    """
+    target = settings.project.data_dir / "processed"
+    target.mkdir(parents=True, exist_ok=True)
+    history_path = target / f"{analysis.index.id}_history.parquet"
+    analysis.history.to_parquet(history_path, index=False)
+    latest_path = target / f"{analysis.index.id}_latest.json"
+    latest_path.write_text(
+        json.dumps(
+            {key: (str(value) if isinstance(value, (datetime, date)) else value)
+             for key, value in analysis.latest.items()},
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _danjuan_latest_frame(
+    detail: dict[str, Any],
+    official: dict[str, Any] | None = None,
+) -> pd.DataFrame:
+    """把蛋卷当前估值转换为 latest_valuation 表的一行。
+
+    中证指数已有官方 PE1/PE2 时优先保留官方值，只用蛋卷补缺失的股息率；
+    没有官方值时（美股/港股/创业板）使用蛋卷的 PE 与股息率。
+
+    Args:
+        detail: `parse_danjuan_detail` 的返回值。
+        official: 可选的官方最新估值字典（date/pe1/pe2/dy1/dy2）。
+
+    Returns:
+        DataFrame，列 date/pe1/pe2/dy1/dy2。
+    """
+    official = official or {}
+    value_date = official.get("date") or detail.get("date")
+    if value_date is None or pd.isna(value_date):
+        value_date = pd.Timestamp.today().normalize()
+    pe1 = official.get("pe1")
+    if pe1 is None:
+        pe1 = detail.get("pe")
+    dy1 = official.get("dy1")
+    if dy1 is None:
+        dy1 = detail.get("dy_pct")
+    return pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp(value_date),
+                "pe1": pe1,
+                "pe2": official.get("pe2"),
+                "dy1": dy1,
+                "dy2": official.get("dy2"),
+            }
+        ]
+    )
+
+
+def _fetch_danjuan_supplement(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    index_cfg: Any,
+) -> dict[str, Any]:
+    """抓取蛋卷 PE/PB/ROE 历史与当前估值，写入本地。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        index_cfg: 指数配置（需有 danjuan_code）。
+
+    Returns:
+        蛋卷当前估值字典。
+
+    Raises:
+        DataSourceError: 蛋卷接口失败。
+    """
+    code = index_cfg.danjuan_code or index_cfg.index_code
+    detail, history, raw = fetch_danjuan_valuation(client, code)
+    count = db.upsert_index_fundamentals(conn, index_cfg.id, history, source="danjuan")
+    archive_json(
+        settings.project.data_dir,
+        "danjuan",
+        f"{code}_valuation",
+        raw,
+    )
+    LOGGER.info("  蛋卷 PB/ROE：%s 行（%s）", count, code)
+    return detail
+
+
+def _fetch_price_history(
+    client: HttpClient,
+    index_cfg: Any,
+    today: date,
+) -> tuple[pd.DataFrame, Any]:
+    """按配置的价格源抓取指数日频收盘价。
+
+    Args:
+        client: HTTP 客户端。
+        index_cfg: 指数配置（需有 price_provider/price_code）。
+        today: 结束日期。
+
+    Returns:
+        (DataFrame, 原始 JSON)：DataFrame 列 date/close。
+
+    Raises:
+        DataSourceError: 价格源未配置或请求失败。
+    """
+    provider = index_cfg.price_provider
+    code = index_cfg.price_code or index_cfg.index_code
+    if provider == "cni":
+        return fetch_cni_index_history(client, code, index_cfg.start_date, today)
+    if provider == "nasdaq":
+        return fetch_nasdaq_history(
+            client,
+            code,
+            index_cfg.start_date,
+            today,
+            asset_class=index_cfg.price_asset_class,
+        )
+    if provider == "hsi":
+        return fetch_hsi_index_history(client, code, index_cfg.start_date, today)
+    raise DataSourceError(
+        f"{index_cfg.name}: 未实现的价格源 {provider!r}（price_code={code}）"
+    )
+
+
+def _fetch_csindex_index(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    index_cfg: Any,
+    today: date,
+    no_weights: bool,
+) -> None:
+    """抓取一个中证指数（行情、全收益、最新估值、权重、蛋卷 PB/ROE）。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        index_cfg: 指数配置。
+        today: 结束日期。
+        no_weights: 是否跳过当前权重。
+
+    Returns:
+        None
+
+    Raises:
+        DataSourceError/ValueError/OSError: 核心数据抓取失败。
+    """
+    LOGGER.info("抓取 %s（%s）...", index_cfg.name, index_cfg.index_code)
+    daily, raw = fetch_index_perf(
+        client,
+        index_cfg.index_code,
+        index_cfg.start_date,
+        today,
+    )
+    archive_json(
+        settings.project.data_dir,
+        "csindex",
+        f"perf_{index_cfg.index_code}",
+        raw,
+    )
+    count = db.upsert_index_daily(conn, index_cfg.id, daily)
+    LOGGER.info("  行情/PE：%s 行", count)
+
+    if index_cfg.total_return_code:
+        tr_daily, tr_raw = fetch_index_perf(
+            client,
+            index_cfg.total_return_code,
+            index_cfg.start_date,
+            today,
+        )
+        archive_json(
+            settings.project.data_dir,
+            "csindex",
+            f"perf_tr_{index_cfg.total_return_code}",
+            tr_raw,
+        )
+        tr_count = db.upsert_index_total_return(conn, index_cfg.id, tr_daily)
+        LOGGER.info("  全收益指数（%s）：%s 行", index_cfg.total_return_code, tr_count)
+
+    indicator, content = fetch_indicator(client, index_cfg.index_code)
+    archive_bytes(
+        settings.project.data_dir,
+        "csindex",
+        f"indicator_{index_cfg.index_code}",
+        content,
+        suffix=".xls",
+    )
+    db.upsert_latest_valuation(conn, index_cfg.id, indicator)
+    LOGGER.info("  最新估值：%s 行", len(indicator))
+
+    if index_cfg.danjuan_code:
+        try:
+            detail = _fetch_danjuan_supplement(client, conn, settings, index_cfg)
+            official = db.load_latest_valuation(conn, index_cfg.id)
+            if official is None or official.get("dy1") is None:
+                db.upsert_latest_valuation(
+                    conn,
+                    index_cfg.id,
+                    _danjuan_latest_frame(detail, official),
+                    source="danjuan",
+                )
+        except (DataSourceError, ValueError, OSError) as exc:
+            LOGGER.warning("  %s 的蛋卷 PB/ROE 补充失败: %s", index_cfg.name, exc)
+
+    if not no_weights:
+        weights, weight_content = fetch_weights(client, index_cfg.index_code)
+        archive_bytes(
+            settings.project.data_dir,
+            "csindex",
+            f"weights_{index_cfg.index_code}",
+            weight_content,
+            suffix=".xls",
+        )
+        weight_count = db.upsert_weights(conn, index_cfg.id, weights)
+        LOGGER.info("  当前权重：%s 行", weight_count)
+
+
+def _fetch_danjuan_index(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    index_cfg: Any,
+    today: date,
+) -> None:
+    """抓取一个以蛋卷为估值源的指数（价格 + PE/PB/ROE + 当前股息率）。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        index_cfg: 指数配置。
+        today: 结束日期。
+
+    Returns:
+        None
+
+    Raises:
+        DataSourceError/ValueError/OSError: 抓取失败。
+    """
+    provider = index_cfg.price_provider
+    LOGGER.info(
+        "抓取 %s（估值=danjuan %s，价格=%s %s）...",
+        index_cfg.name,
+        index_cfg.danjuan_code,
+        provider,
+        index_cfg.price_code,
+    )
+    price, price_raw = _fetch_price_history(client, index_cfg, today)
+    if price.empty:
+        raise DataSourceError(f"{index_cfg.name}: 价格源返回空数据")
+    archive_json(
+        settings.project.data_dir,
+        str(provider),
+        f"{index_cfg.price_code or index_cfg.index_code}_daily",
+        price_raw,
+    )
+    count = db.upsert_index_daily(conn, index_cfg.id, price, source=str(provider))
+    LOGGER.info("  行情：%s 行（%s ~ %s）", count, price["date"].min().date(), price["date"].max().date())
+
+    if index_cfg.total_return_code:
+        if provider == "cni":
+            tr_daily, tr_raw = fetch_cni_index_history(
+                client,
+                index_cfg.total_return_code,
+                index_cfg.start_date,
+                today,
+            )
+        elif provider == "hsi":
+            tr_daily, tr_raw = fetch_hsi_index_history(
+                client,
+                index_cfg.total_return_code,
+                index_cfg.start_date,
+                today,
+            )
+        elif provider == "nasdaq":
+            tr_daily, tr_raw = fetch_nasdaq_history(
+                client,
+                index_cfg.total_return_code,
+                index_cfg.start_date,
+                today,
+            )
+        else:
+            tr_daily, tr_raw = pd.DataFrame(), {}
+        if not tr_daily.empty:
+            archive_json(
+                settings.project.data_dir,
+                str(provider),
+                f"{index_cfg.total_return_code}_total_return",
+                tr_raw,
+            )
+            tr_count = db.upsert_index_total_return(conn, index_cfg.id, tr_daily)
+            LOGGER.info("  全收益指数（%s）：%s 行", index_cfg.total_return_code, tr_count)
+        else:
+            LOGGER.warning("  %s 的全收益指数未取得数据", index_cfg.name)
+
+    detail = _fetch_danjuan_supplement(client, conn, settings, index_cfg)
+    db.upsert_latest_valuation(
+        conn,
+        index_cfg.id,
+        _danjuan_latest_frame(detail),
+        source="danjuan",
+    )
+
+
+def _merge_fundamentals(
+    daily: pd.DataFrame,
+    fundamentals: pd.DataFrame,
+) -> pd.DataFrame:
+    """把周频 PE/PB/ROE 按“向后取值”合并到日频行情。
+
+    使用 merge_asof(direction="backward") 保证不使用未来数据；官方日频 PE
+    优先保留，只有缺失时才用蛋卷 PE 填充。PB/ROE 直接作为新列。
+
+    Args:
+        daily: 日频行情（date/close/pe_ttm/cons_number）。
+        fundamentals: 周频估值（date/pe_ttm/pb/roe）。
+
+    Returns:
+        合并后的 DataFrame。
+    """
+    if fundamentals is None or fundamentals.empty:
+        return daily
+    left = daily.copy()
+    left["date"] = pd.to_datetime(left["date"]).astype("datetime64[ns]")
+    right = fundamentals.copy()
+    right["date"] = pd.to_datetime(right["date"]).astype("datetime64[ns]")
+    right = right.sort_values("date").drop_duplicates(subset=["date"], keep="last")
+    right = right.rename(columns={"pe_ttm": "pe_fund", "pb": "pb_fund", "roe": "roe_fund"})
+    merged = pd.merge_asof(
+        left.sort_values("date"),
+        right,
+        on="date",
+        direction="backward",
+    )
+    if "pe_ttm" not in merged.columns:
+        merged["pe_ttm"] = np.nan
+    merged["pe_ttm"] = pd.to_numeric(merged["pe_ttm"], errors="coerce").fillna(
+        pd.to_numeric(merged.get("pe_fund"), errors="coerce")
+    )
+    for target, source in (("pb", "pb_fund"), ("roe", "roe_fund")):
+        values = pd.to_numeric(merged.get(source), errors="coerce")
+        if target in merged.columns:
+            merged[target] = pd.to_numeric(merged[target], errors="coerce").fillna(values)
+        else:
+            merged[target] = values
+    return merged.drop(columns=[c for c in ("pe_fund", "pb_fund", "roe_fund") if c in merged.columns])
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    """执行抓取并写入本地数据库。
+
+    Args:
+        args: argparse 命名空间。
+
+    Returns:
+        进程退出码：0 全部成功；1 存在失败。
+    """
+    settings, indices = _load_config(args)
+    selected = _selected_indices(args, indices)
+    if not selected:
+        LOGGER.warning("没有选中的指数")
+        return 1
+
+    client = HttpClient(
+        timeout_seconds=settings.fetch.timeout_seconds,
+        retries=settings.fetch.retries,
+        user_agent=settings.fetch.user_agent,
+        rate_limit_seconds=settings.fetch.rate_limit_seconds,
+    )
+    conn = db.connect(settings.project.db_path)
+    db.init_schema(conn)
+    today = date.today()
+    failures = 0
+
+    # 利率：从最早指数起始日开始，覆盖所有回看窗口
+    rate_start = min(item.start_date for item in selected)
+    try:
+        rates_frame, raw_pages = fetch_eastmoney_yields(client, start_date=rate_start)
+        archive_json(settings.project.data_dir, "eastmoney", "treasury_yield", raw_pages)
+        count = db.upsert_rates(conn, rates_frame)
+        LOGGER.info("利率：写入 %s 行（%s ~ %s）", count, rate_start, today)
+    except (DataSourceError, ValueError) as exc:
+        failures += 1
+        LOGGER.error("利率抓取失败: %s", exc)
+
+    for index_cfg in selected:
+        try:
+            if index_cfg.provider == "csindex":
+                _fetch_csindex_index(
+                    client,
+                    conn,
+                    settings,
+                    index_cfg,
+                    today,
+                    no_weights=bool(getattr(args, "no_weights", False)),
+                )
+            elif index_cfg.provider == "danjuan":
+                _fetch_danjuan_index(client, conn, settings, index_cfg, today)
+            else:
+                LOGGER.info(
+                    "跳过 %s：provider=%s 尚未实现", index_cfg.name, index_cfg.provider
+                )
+        except (DataSourceError, ValueError, OSError) as exc:
+            failures += 1
+            LOGGER.error("  %s 抓取失败: %s", index_cfg.name, exc)
+
+    conn.close()
+    if failures:
+        LOGGER.warning("抓取完成，但有 %s 个任务失败", failures)
+        return 1
+    LOGGER.info("抓取完成")
+    return 0
+
+
+def _load_analyses(
+    settings: Settings,
+    indices: Sequence[Any],
+) -> list[IndexAnalysis]:
+    """从本地数据库加载并计算所有可用指数。
+
+    Args:
+        settings: 全局配置。
+        indices: 选中的指数配置。
+
+    Returns:
+        分析结果列表（跳过没有数据的指数）。
+    """
+    conn = db.connect(settings.project.db_path)
+    db.init_schema(conn)
+    try:
+        available = set(db.available_daily_indices(conn))
+        analyses: list[IndexAnalysis] = []
+        for index_cfg in indices:
+            if index_cfg.id not in available:
+                LOGGER.warning("跳过 %s：本地没有行情数据，请先运行 fetch", index_cfg.name)
+                continue
+            daily = db.load_index_daily(conn, index_cfg.id)
+            start = daily["date"].min().strftime("%Y-%m-%d") if not daily.empty else None
+            fundamentals = db.load_index_fundamentals(conn, index_cfg.id, start=start)
+            daily = _merge_fundamentals(daily, fundamentals)
+            rates = db.load_rates(conn, start=start)
+            total_return = db.load_index_total_return(conn, index_cfg.id, start=start)
+            official = db.load_latest_valuation(conn, index_cfg.id)
+            try:
+                analysis = analyze_index(
+                    index_cfg, daily, rates, settings, official, total_return
+                )
+            except ValueError as exc:
+                LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)
+                continue
+            analyses.append(analysis)
+            _export_processed(analysis, settings)
+        return analyses
+    finally:
+        conn.close()
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """计算指标并生成 HTML 报告。
+
+    Args:
+        args: argparse 命名空间。
+
+    Returns:
+        进程退出码：0 成功；1 没有可用数据。
+    """
+    settings, indices = _load_config(args)
+    selected = _selected_indices(args, indices)
+    analyses = _load_analyses(settings, selected)
+    if not analyses:
+        LOGGER.error("没有可用数据，请先运行 indexval fetch")
+        return 1
+    output_dir = Path(args.output_dir).expanduser() if args.output_dir else None
+    method = args.method
+    paths = build_report(analyses, settings, output_dir=output_dir, method=method)
+    LOGGER.info("报告已生成：%s", paths["summary"])
+    for index_id, path in paths["details"].items():
+        LOGGER.info("  详情 %s：%s", index_id, path)
+    return 0
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    """执行 fetch + report。
+
+    Args:
+        args: argparse 命名空间。
+
+    Returns:
+        进程退出码。
+    """
+    fetch_args = argparse.Namespace(**vars(args))
+    if not hasattr(fetch_args, "no_weights"):
+        fetch_args.no_weights = False
+    fetch_code = cmd_fetch(fetch_args)
+    report_code = cmd_report(args)
+    return 0 if fetch_code == 0 and report_code == 0 else 1
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    """打印配置与本地数据状态。
+
+    Args:
+        args: argparse 命名空间。
+
+    Returns:
+        进程退出码 0。
+    """
+    settings, indices = _load_config(args)
+    print(f"项目根目录: {settings.project.root}")
+    print(f"数据库: {settings.project.db_path}")
+    print(f"报告目录: {settings.project.reports_dir}")
+    print(f"默认结论方法: {settings.valuation.method}")
+    print(f"格雷厄姆参数: base_pe={settings.graham.base_pe}, "
+          f"growth_multiplier={settings.graham.growth_multiplier}, "
+          f"bond_adjustment={settings.graham.bond_adjustment}, "
+          f"Y={settings.graham.bond_yield_field}, "
+          f"g=[{settings.graham.growth_min_pct},{settings.graham.growth_max_pct}]%")
+    print("指数:")
+    for item in indices:
+        state = "启用" if item.enabled else "未启用"
+        print(f"  - {item.id:12s} {item.name:12s} {item.index_code:8s} "
+              f"{item.provider:8s} {state}  场内={item.funds.etf or '—'} 场外={item.funds.otf or '—'}")
+    conn = db.connect(settings.project.db_path)
+    db.init_schema(conn)
+    try:
+        available = db.available_daily_indices(conn)
+        print(f"本地已有行情数据的指数: {', '.join(available) if available else '无'}")
+        rates = db.load_rates(conn)
+        if rates.empty:
+            print("本地利率数据: 无")
+        else:
+            print(f"本地利率数据: {len(rates)} 行，"
+                  f"{rates['date'].min().date()} ~ {rates['date'].max().date()}")
+    finally:
+        conn.close()
+    return 0
+
+
+def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
+    """为子命令添加通用参数。
+
+    Args:
+        parser: argparse 子解析器。
+
+    Returns:
+        None
+    """
+    parser.add_argument("--settings", type=str, default=None, help="settings.yaml 路径")
+    parser.add_argument("--indices-file", type=str, default=None, help="indices.yaml 路径")
+    parser.add_argument("--verbose", action="store_true", help="输出 DEBUG 日志")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """构建命令行解析器。
+
+    Returns:
+        argparse.ArgumentParser。
+    """
+    parser = argparse.ArgumentParser(
+        prog="indexval",
+        description="指数估值、风险与投资价值分析工具",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    fetch_parser = sub.add_parser("fetch", help="抓取数据并写入本地")
+    _add_common_arguments(fetch_parser)
+    fetch_parser.add_argument("--indices", type=str, default=None,
+                              help="逗号分隔的指数 id，如 csi300,csi500")
+    fetch_parser.add_argument("--include-disabled", action="store_true",
+                              help="同时抓取 enabled=false 的指数（未实现的数据源会跳过）")
+    fetch_parser.add_argument("--no-weights", action="store_true",
+                              help="不抓取当前成分权重")
+    fetch_parser.set_defaults(func=cmd_fetch)
+
+    report_parser = sub.add_parser("report", help="计算并生成 HTML 报告")
+    _add_common_arguments(report_parser)
+    report_parser.add_argument("--indices", type=str, default=None,
+                               help="逗号分隔的指数 id")
+    report_parser.add_argument("--include-disabled", action="store_true",
+                               help="同时报告 enabled=false 的指数")
+    report_parser.add_argument("--method", type=str, default=None, choices=sorted(ALLOWED_METHODS),
+                               help="结论方法；默认使用 settings.yaml 中的 valuation.method")
+    report_parser.add_argument("--output-dir", type=str, default=None,
+                               help="HTML 输出目录；默认 reports/")
+    report_parser.set_defaults(func=cmd_report)
+
+    update_parser = sub.add_parser("update", help="fetch + report")
+    _add_common_arguments(update_parser)
+    update_parser.add_argument("--indices", type=str, default=None)
+    update_parser.add_argument("--include-disabled", action="store_true")
+    update_parser.add_argument("--no-weights", action="store_true")
+    update_parser.add_argument("--method", type=str, default=None, choices=sorted(ALLOWED_METHODS))
+    update_parser.add_argument("--output-dir", type=str, default=None)
+    update_parser.set_defaults(func=cmd_update)
+
+    info_parser = sub.add_parser("info", help="打印配置与本地数据状态")
+    _add_common_arguments(info_parser)
+    info_parser.set_defaults(func=cmd_info)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """命令行主函数。
+
+    Args:
+        argv: 参数列表；None 使用 sys.argv。
+
+    Returns:
+        进程退出码。
+    """
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _configure_logging(bool(getattr(args, "verbose", False)))
+    try:
+        return int(args.func(args))
+    except (ConfigError, ValueError) as exc:
+        LOGGER.error("配置或参数错误: %s", exc)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

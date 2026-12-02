@@ -1,0 +1,117 @@
+# =============================================================================
+# 全局参数
+#
+# 本文件是工具的唯一参数入口。修改后重新运行 `indexval report` 即可生效，
+# 不需要改代码。命令行可用 --settings 指定另一份配置。
+# =============================================================================
+
+project:
+  timezone: Asia/Shanghai
+  data_dir: data              # 相对项目根目录
+  reports_dir: reports        # 相对项目根目录
+  db_path: data/valtool.duckdb
+
+fetch:
+  timeout_seconds: 30
+  retries: 3
+  user_agent: "indexval/0.1 (personal research; contact: local)"
+  rate_limit_seconds: 0.5
+
+valuation:
+  # 报告“结论”列使用的默认方法：
+  #   graham        —— 格雷厄姆安全边际（默认）
+  #   pe_percentile —— PE-TTM 历史分位
+  #   erp           —— 股债性价比（ERP）分位
+  #   composite     —— 综合估值温度
+  method: graham
+  pe_type: ttm
+  history_frequency: monthly   # monthly | weekly（历史序列采样频率）
+  recent_daily_days: 365       # 近一年保留日频
+  percentile_windows_years: [5, 10, null]   # null = 全历史
+  erp:
+    # difference: 盈利收益率 - 10Y国债收益率（百分点）
+    # ratio:      盈利收益率 / 10Y国债收益率
+    mode: difference
+  dividend_yield:
+    # 由“全收益指数 / 价格指数”的 12 个月收益差推导历史股息率。
+    lookback_days: 252
+    # 用官方最新股息率对自算序列做比例校准（不改变分位）。
+    anchor_to_official: true
+  negative_earnings:
+    primary: include           # include | exclude
+    show_excluding: true
+
+graham:
+  base_pe: 8.5
+  growth_multiplier: 2.0
+  bond_adjustment: 4.4
+  bond_yield_field: cn_10y     # Y：使用哪条无风险利率（原公式为 AAA 企业债）
+  growth_window_years: 5.0     # g：盈利 CAGR 回看窗口
+  growth_min_years: 2.0        # 历史不足 5 年时，至少有这么长才计算
+  growth_min_pct: 0.0          # g 下限（%）
+  growth_max_pct: 15.0         # g 上限（%）
+  graham_number_multiplier: 22.5
+  apply_industry_growth: true  # 有行业数据时，用行业 g_s 合成合理 PE
+  # 按指数覆盖 g（百分数）。为空则自动从历史盈利推算。
+  # 例：growth_overrides: {csi_a50: 8.0}
+  growth_overrides: {}
+  # 结论口径：
+  #   absolute   —— 直接用安全边际绝对值分档（默认；对低利率高度敏感）
+  #   percentile —— 用安全边际在自身历史中的分位分档（更稳健）
+  conclusion_mode: absolute
+
+industry:
+  classification: sw_l1
+  # 三种行业修正方式全部支持：
+  methods:
+    - sector_relative_percentile       # 行业相对分位（行业中性温度）
+    - composition_adjusted_history     # 行业构成不变的历史分位
+    - graham_sector_growth             # 行业增速进入格雷厄姆合理 PE
+  min_sector_coverage: 0.8             # 行业权重覆盖率低于该值时不输出结果
+
+score:
+  # 综合估值温度（0–100，越高越贵）。
+  # 缺失的分项会自动剔除并重新归一化，不会因为缺 PB 而无法出分。
+  weights:
+    pe_percentile: 1.0
+    pb_percentile: 1.0
+    dividend_yield_percentile: 1.0
+    earnings_yield_percentile: 1.0
+    erp_percentile: 1.0
+    graham_margin_percentile: 1.0
+    sector_neutral_percentile: 1.0
+  bands:
+    - {upper: 20, label: "低估"}
+    - {upper: 40, label: "偏低"}
+    - {upper: 60, label: "合理"}
+    - {upper: 80, label: "偏高"}
+    - {upper: 100, label: "高估"}
+
+report:
+  title: 指数估值观察
+  default_window_years: 10
+  include_plotly_inline: true
+  min_history_years_warning: 5
+  # 各方法的“结论”阈值（upper 为分界上限）
+  conclusion_bands:
+    # 格雷厄姆安全边际（%）：fair_pe / pe - 1
+    # 数值越低越贵；>30 视为显著低估。
+    graham_margin_pct:
+      - {upper: -30, label: "高估"}
+      - {upper: -10, label: "偏高"}
+      - {upper: 10, label: "合理"}
+      - {upper: 30, label: "低估"}
+      - {upper: 100000, label: "显著低估"}
+    # 其他方法统一使用“越便宜分越高”的分位/温度（0–100）。
+    cheap_percentile:
+      - {upper: 20, label: "高估"}
+      - {upper: 40, label: "偏高"}
+      - {upper: 60, label: "合理"}
+      - {upper: 80, label: "偏低"}
+      - {upper: 100, label: "低估"}
+
+schedule:
+  # 供系统定时任务参考；工具本身不常驻运行。
+  daily_time: "20:30"
+  weekly_day: saturday
+  quarterly_refresh_months: [5, 9, 11]

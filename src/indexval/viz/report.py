@@ -1,0 +1,1086 @@
+"""静态 HTML 报告生成。
+
+功能：
+    生成两个层级的页面：
+    1. 汇总页 index.html：所有指数的关键指标表格，点击表头排序，点击行进入详情。
+    2. 详情页 detail_<id>.html：PE/ERP/股息率/格雷厄姆/回撤/波动等 Plotly 交互图，
+       支持缩放、平移、悬停与区间选择；默认离线可打开（内联 plotly.js）。
+
+输出：
+    <reports_dir>/index.html
+    <reports_dir>/detail_<index_id>.html
+
+用法：
+    from indexval.viz.report import build_report
+    paths = build_report(analyses, settings, method="graham")
+    print(paths["summary"])
+
+注意：
+    - include_plotly_inline=true 时每个详情页约 5 MB；可改为 false 使用 CDN。
+    - 汇总页不依赖 Plotly；详情页图表由 Plotly 渲染。
+"""
+
+from __future__ import annotations
+
+import html
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import plotly.io as pio
+from plotly.offline import get_plotlyjs
+from plotly.subplots import make_subplots
+
+from indexval.compute.pipeline import IndexAnalysis, conclusion_for
+from indexval.compute.score import band_for_value
+from indexval.config import ALLOWED_METHODS, Settings
+
+PLOT_CONFIG = {
+    "displaylogo": False,
+    "scrollZoom": True,
+    "responsive": True,
+    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+    # 允许在图上画趋势线/矩形等并擦除，配合缩放、平移与区间滑块使用。
+    "modeBarButtonsToAdd": [
+        "drawline",
+        "drawopenpath",
+        "drawcircle",
+        "drawrect",
+        "eraseshape",
+    ],
+}
+
+METHOD_LABELS = {
+    "graham": "格雷厄姆安全边际（默认）",
+    "pe_percentile": "PE-TTM 历史分位",
+    "erp": "股债性价比（ERP）分位",
+    "composite": "综合估值温度",
+}
+
+# 详情页图表顺序；与 build_report 中的 div_id 一一对应，联动缩放依赖这些 id。
+CHART_IDS = ["chart-pe", "chart-erp", "chart-dy", "chart-graham", "chart-risk"]
+
+_CSS = """
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1f2933;
+  --muted: #667085;
+  --line: #e4e7ec;
+  --good: #0f9d58;
+  --mild-good: #7cb342;
+  --neutral: #607d8b;
+  --warn: #f59e0b;
+  --bad: #d93025;
+  --na: #98a2b3;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 32px 20px 60px;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 14px; line-height: 1.55;
+}
+.wrap { max-width: 1400px; margin: 0 auto; }
+header.page { margin-bottom: 22px; }
+h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: .2px; }
+h2 { font-size: 18px; margin: 28px 0 12px; }
+.meta { color: var(--muted); font-size: 13px; }
+.meta span { margin-right: 14px; white-space: nowrap; }
+.legend { margin: 12px 0 18px; color: var(--muted); font-size: 12.5px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+.alert { background: #fff8e6; border: 1px solid #f4d27a; border-radius: 10px; padding: 10px 14px; margin: 14px 0; font-size: 13px; }
+.alert summary { cursor: pointer; font-weight: 600; }
+.alert ul { margin: 8px 0 0 18px; padding: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.table-wrap { overflow-x: auto; border-radius: 14px; }
+table.summary { width: 100%; border-collapse: collapse; min-width: 1280px; }
+table.summary th, table.summary td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+table.summary th { position: sticky; top: 0; background: #fbfcfd; cursor: pointer; user-select: none; font-weight: 600; color: #344054; z-index: 2; }
+table.summary th:hover { background: #f1f4f8; }
+table.summary th:first-child, table.summary td:first-child { text-align: left; padding-left: 16px; }
+table.summary th:nth-child(2), table.summary td:nth-child(2) { text-align: left; }
+table.summary tbody tr { background: var(--panel); cursor: pointer; transition: background .12s ease; }
+table.summary tbody tr:hover { background: #f8fafc; }
+table.summary td.name { font-weight: 600; }
+.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border-radius: 9px; color: #fff; font-size: 11px; font-weight: 700; margin-right: 9px; vertical-align: middle; letter-spacing: .2px; flex-shrink: 0; }
+table.summary td.name .badge { height: 28px; font-size: 10px; }
+tr.tone-good td.conclusion { color: var(--good); font-weight: 700; }
+tr.tone-mild td.conclusion { color: var(--mild-good); font-weight: 700; }
+tr.tone-neutral td.conclusion { color: var(--neutral); font-weight: 700; }
+tr.tone-warn td.conclusion { color: var(--warn); font-weight: 700; }
+tr.tone-bad td.conclusion { color: var(--bad); font-weight: 700; }
+tr.tone-na td.conclusion { color: var(--na); }
+td.tone-good { color: var(--good); font-weight: 700; }
+td.tone-mild { color: var(--mild-good); font-weight: 700; }
+td.tone-neutral { color: var(--neutral); font-weight: 700; }
+td.tone-warn { color: var(--warn); font-weight: 700; }
+td.tone-bad { color: var(--bad); font-weight: 700; }
+td.tone-na { color: var(--na); }
+.warn-icon { color: var(--warn); margin-left: 6px; cursor: help; }
+.empty { padding: 40px; text-align: center; color: var(--muted); }
+.back { display: inline-block; color: #175cd3; text-decoration: none; margin-bottom: 10px; font-size: 13px; }
+.back:hover { text-decoration: underline; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.card .label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.card .value { font-size: 20px; font-weight: 650; letter-spacing: .2px; }
+.card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.panel-body { padding: 16px 18px; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 20px; font-size: 13px; }
+.kv div { color: var(--muted); }
+.kv b { color: var(--text); font-weight: 600; }
+.chart { margin: 16px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 8px 2px; }
+.toolbar { display: flex; align-items: center; gap: 12px; margin: 14px 0 2px; flex-wrap: wrap; }
+.switch { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px; user-select: none; }
+.switch input { width: 16px; height: 16px; accent-color: #175cd3; }
+.note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+footer { margin-top: 34px; color: var(--muted); font-size: 12px; }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eef2f6; color: #475467; font-size: 12px; margin-left: 8px; }
+a { color: #175cd3; }
+"""
+
+_SYNC_JS = """
+(function () {
+  const ids = ['chart-pe', 'chart-erp', 'chart-dy', 'chart-graham', 'chart-risk'];
+  const toggle = document.getElementById('sync-x');
+  let syncing = false;
+
+  function extractRange(event) {
+    if (!event) return null;
+    if (event['xaxis.autorange']) return 'autorange';
+    if (Array.isArray(event['xaxis.range'])) return event['xaxis.range'];
+    if (event['xaxis.range[0]'] !== undefined && event['xaxis.range[1]'] !== undefined) {
+      return [event['xaxis.range[0]'], event['xaxis.range[1]']];
+    }
+    return null;
+  }
+
+  function applyRange(sourceId, range) {
+    if (!toggle || !toggle.checked || syncing) return;
+    syncing = true;
+    try {
+      ids.forEach(function (id) {
+        if (id === sourceId) return;
+        const el = document.getElementById(id);
+        if (!el || !el.data) return;
+        if (range === 'autorange') {
+          Plotly.relayout(el, {'xaxis.autorange': true});
+        } else {
+          Plotly.relayout(el, {'xaxis.range': range});
+        }
+      });
+    } finally {
+      // 给 Plotly 的异步 relayout 事件留出一个 tick，避免联动事件级联。
+      window.setTimeout(function () { syncing = false; }, 30);
+    }
+  }
+
+  window.addEventListener('load', function () {
+    ids.forEach(function (id) {
+      const el = document.getElementById(id);
+      if (!el || typeof el.on !== 'function') return;
+      el.on('plotly_relayout', function (event) {
+        const range = extractRange(event);
+        if (range) applyRange(id, range);
+      });
+    });
+  });
+})();
+"""
+
+_SORT_JS = """
+(function () {
+  const table = document.getElementById('summary-table');
+  if (!table) return;
+  const headers = table.querySelectorAll('thead th');
+  const tbody = table.querySelector('tbody');
+  headers.forEach(function (th, index) {
+    let dir = 1;
+    th.addEventListener('click', function () {
+      const type = th.dataset.type || 'text';
+      const rows = Array.from(tbody.querySelectorAll('tr'));
+      dir = th.dataset.dir === 'asc' ? -1 : 1;
+      headers.forEach(function (h) { h.dataset.dir = ''; h.classList.remove('sorted'); });
+      th.dataset.dir = dir === 1 ? 'asc' : 'desc';
+      th.classList.add('sorted');
+      rows.sort(function (a, b) {
+        const ca = a.children[index];
+        const cb = b.children[index];
+        const va = (ca.dataset.sort && ca.dataset.sort !== '') ? ca.dataset.sort : ca.innerText.trim();
+        const vb = (cb.dataset.sort && cb.dataset.sort !== '') ? cb.dataset.sort : cb.innerText.trim();
+        const emptyA = va === '' || va === '—' || va === '-';
+        const emptyB = vb === '' || vb === '—' || vb === '-';
+        if (emptyA && emptyB) return 0;
+        if (emptyA) return 1;
+        if (emptyB) return -1;
+        if (type === 'num') {
+          const na = parseFloat(va), nb = parseFloat(vb);
+          if (isNaN(na) && isNaN(nb)) return 0;
+          if (isNaN(na)) return 1;
+          if (isNaN(nb)) return -1;
+          return (na - nb) * dir;
+        }
+        return String(va).localeCompare(String(vb), 'zh-CN') * dir;
+      });
+      rows.forEach(function (row) { tbody.appendChild(row); });
+    });
+  });
+})();
+"""
+
+
+def _is_num(value: Any) -> bool:
+    """判断值是否为有限数值。
+
+    Args:
+        value: 任意值。
+
+    Returns:
+        有限数值返回 True。
+    """
+    try:
+        return bool(np.isfinite(float(value)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _fmt(value: Any, digits: int = 2, suffix: str = "") -> str:
+    """格式化数值。
+
+    Args:
+        value: 数值。
+        digits: 小数位。
+        suffix: 后缀（如 %、pp）。
+
+    Returns:
+        格式化字符串；缺失时返回“—”。
+    """
+    if not _is_num(value):
+        return "—"
+    return f"{float(value):,.{digits}f}{suffix}"
+
+
+def _sort_attr(value: Any) -> str:
+    """生成排序用的 data-sort 属性。
+
+    Args:
+        value: 数值。
+
+    Returns:
+        HTML 属性字符串（空值返回 data-sort=""）。
+    """
+    if not _is_num(value):
+        return 'data-sort=""'
+    return f'data-sort="{float(value)}"'
+
+
+def _tone(label: str) -> str:
+    """把结论标签映射为 CSS 色调节奏。
+
+    Args:
+        label: 结论文字。
+
+    Returns:
+        good/mild/neutral/warn/bad/na 之一。
+    """
+    if label in {"低估", "显著低估"}:
+        return "good"
+    if label == "偏低":
+        return "mild"
+    if label == "合理":
+        return "neutral"
+    if label == "偏高":
+        return "warn"
+    if label == "高估":
+        return "bad"
+    return "na"
+
+
+def _date_text(value: Any) -> str:
+    """把日期格式化为 YYYY-MM-DD。
+
+    Args:
+        value: 日期/时间戳。
+
+    Returns:
+        日期字符串；缺失时返回“—”。
+    """
+    if value is None:
+        return "—"
+    try:
+        return pd.Timestamp(value).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _warnings_block(analyses: Sequence[IndexAnalysis]) -> str:
+    """生成数据提示折叠块。
+
+    Args:
+        analyses: 分析结果列表。
+
+    Returns:
+        HTML 字符串；没有提示时返回空字符串。
+    """
+    groups: dict[str, list[str]] = {}
+    for analysis in analyses:
+        for warning in analysis.warnings:
+            groups.setdefault(warning, []).append(analysis.index.name)
+    if not groups:
+        return ""
+    items: list[str] = []
+    for warning, names in groups.items():
+        if len(names) >= 2:
+            items.append(f"<li><b>{len(names)} 个指数</b>：{html.escape(warning)}</li>")
+        else:
+            items.append(f"<li><b>{html.escape(names[0])}</b>：{html.escape(warning)}</li>")
+    return (
+        '<details class="alert"><summary>数据提示（'
+        + str(len(items))
+        + "）</summary><ul>"
+        + "".join(items)
+        + "</ul></details>"
+    )
+
+
+def _badge(index_color: str, label: str) -> str:
+    """生成指数图标角标。
+
+    Args:
+        index_color: 背景色。
+        label: 角标文字。
+
+    Returns:
+        HTML span。
+    """
+    return (
+        f'<span class="badge" style="background:{html.escape(index_color)}">'
+        f"{html.escape(label)}</span>"
+    )
+
+
+def _summary_row(
+    analysis: IndexAnalysis,
+    settings: Settings,
+    method: str,
+) -> str:
+    """生成汇总表一行。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+        method: 结论方法。
+
+    Returns:
+        HTML tr。
+    """
+    latest = analysis.latest
+    conclusion = conclusion_for(method, latest, settings)
+    tone = _tone(conclusion)
+    composite_conclusion = conclusion_for("composite", latest, settings)
+    composite_tone = _tone(composite_conclusion)
+    temp_label = band_for_value(latest.get("temperature"), settings.score.bands, fallback="")
+    temp_tone = _tone(temp_label) if temp_label else "na"
+    erp_suffix = " pp" if settings.valuation.erp_mode == "difference" else "×"
+    note_title = "；".join(analysis.warnings)
+    warn_icon = (
+        f'<span class="warn-icon" title="{html.escape(note_title)}">⚠</span>'
+        if analysis.warnings
+        else ""
+    )
+    funds = analysis.index.funds
+    return f"""
+<tr class="tone-{tone}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
+  <td class="name" data-sort="{html.escape(analysis.index.name)}">{_badge(analysis.index.color, analysis.index.badge)}{html.escape(analysis.index.name)}{warn_icon}</td>
+  <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
+  <td {_sort_attr(latest.get('earnings_yield_pct'))}>{_fmt(latest.get('earnings_yield_pct'), 2, '%')}</td>
+  <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
+  <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
+  <td {_sort_attr(latest.get('dy_pctl_10y'))}>{_fmt(latest.get('dy_pctl_10y'), 0, '%')}</td>
+  <td {_sort_attr(latest.get('roe_pct'))}>{_fmt(latest.get('roe_pct'), 2, '%')}</td>
+  <td {_sort_attr(latest.get('pe_pctl_10y'))}>{_fmt(latest.get('pe_pctl_10y'), 0, '%')}</td>
+  <td {_sort_attr(latest.get('erp'))}>{_fmt(latest.get('erp'), 2, erp_suffix)}</td>
+  <td {_sort_attr(latest.get('graham_margin_pct'))}>{_fmt(latest.get('graham_margin_pct'), 1, '%')}</td>
+  <td class="temperature tone-{temp_tone}" {_sort_attr(latest.get('temperature'))}>{_fmt(latest.get('temperature'), 0)}</td>
+  <td class="conclusion" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}</td>
+  <td class="tone-{composite_tone}" {_sort_attr(composite_conclusion if not _is_num(composite_conclusion) else None)}>{html.escape(composite_conclusion)}</td>
+  <td {_sort_attr(latest.get('vol_1y_pct'))}>{_fmt(latest.get('vol_1y_pct'), 1, '%')}</td>
+  <td {_sort_attr(latest.get('max_drawdown_pct'))}>{_fmt(latest.get('max_drawdown_pct'), 1, '%')}</td>
+  <td {_sort_attr(funds.etf)}>{html.escape(funds.etf or '—')}</td>
+  <td {_sort_attr(funds.otf)}>{html.escape(funds.otf or '—')}</td>
+</tr>"""
+
+
+def _summary_html(
+    analyses: Sequence[IndexAnalysis],
+    settings: Settings,
+    method: str,
+) -> str:
+    """生成汇总页 HTML。
+
+    Args:
+        analyses: 分析结果列表。
+        settings: 全局配置。
+        method: 结论方法。
+
+    Returns:
+        完整 HTML 字符串。
+    """
+    date_values = [a.latest.get("date") for a in analyses if a.latest.get("date") is not None]
+    latest_date = _date_text(max(pd.Timestamp(v) for v in date_values)) if date_values else "—"
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    rows = "".join(_summary_row(a, settings, method) for a in analyses)
+    if not rows:
+        rows = '<tr><td colspan="17" class="empty">暂无数据，请先运行 indexval fetch</td></tr>'
+    legend = (
+        '<div class="legend">颜色：'
+        '<i style="background:var(--good)"></i>低估 '
+        '<i style="background:var(--mild-good)"></i>偏低 '
+        '<i style="background:var(--neutral)"></i>合理 '
+        '<i style="background:var(--warn)"></i>偏高 '
+        '<i style="background:var(--bad)"></i>高估。'
+        "结论文字颜色按所选用方法；估值温度数字颜色按温度分档。点击表头排序，点击行进入详情。</div>"
+    )
+    bond_values = [
+        float(a.latest["bond_yield_pct"])
+        for a in analyses
+        if _is_num(a.latest.get("bond_yield_pct")) and float(a.latest["bond_yield_pct"]) < 3.0
+    ]
+    rate_alert = ""
+    if bond_values:
+        rate_alert = (
+            '<div class="alert"><b>低利率提示</b>：当前基准利率约 '
+            f"{sum(bond_values) / len(bond_values):.2f}%。格雷厄姆合理 PE = "
+            "(8.5 + 2g) × 4.4 / Y 对利率高度敏感，低利率会系统性抬高合理 PE，"
+            "使绝对安全边际偏乐观。可在 settings.yaml 将 graham.conclusion_mode "
+            "改为 percentile，或参考“综合结论”列（综合温度，含股息率/ERP 分项）。</div>"
+        )
+    headers = [
+        ("名称", "text"),
+        ("PE-TTM", "num"),
+        ("盈利收益率", "num"),
+        ("PB", "num"),
+        ("股息率", "num"),
+        ("股息率分位(10Y)", "num"),
+        ("ROE", "num"),
+        ("PE分位(10Y)", "num"),
+        ("ERP", "num"),
+        ("格雷厄姆安全边际", "num"),
+        ("估值温度", "num"),
+        ("结论", "text"),
+        ("综合结论", "text"),
+        ("1Y波动", "num"),
+        ("最大回撤", "num"),
+        ("场内基金", "text"),
+        ("场外基金", "text"),
+    ]
+    header_html = "".join(
+        f'<th data-type="{kind}">{html.escape(label)}</th>' for label, kind in headers
+    )
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(settings.report.title)}</title>
+<style>{_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>{html.escape(settings.report.title)}</h1>
+    <div class="meta">
+      <span>数据日期：{latest_date}</span>
+      <span>生成时间：{generated}</span>
+      <span>结论方法：{html.escape(METHOD_LABELS.get(method, method))}</span>
+      <span>指数数量：{len(analyses)}</span>
+    </div>
+  </header>
+  {legend}
+  {rate_alert}
+  {_warnings_block(analyses)}
+  <div class="panel table-wrap">
+    <table class="summary" id="summary-table">
+      <thead><tr>{header_html}</tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </div>
+  <p class="note">PB/ROE 来自蛋卷周频数据（无对应代码的指数显示“—”）；股息率优先显示官方/蛋卷当前值，A 股与创业板的历史分位由全收益指数与价格指数的 12 个月收益差推导。估值温度 0–100，越高越贵；温度与结论是长期赔率指标，不是短期择时信号。</p>
+  <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
+</div>
+<script>{_SORT_JS}</script>
+</body>
+</html>"""
+
+
+def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> str:
+    """生成详情页顶部指标卡。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+        method: 结论方法。
+
+    Returns:
+        HTML 字符串。
+    """
+    latest = analysis.latest
+    conclusion = conclusion_for(method, latest, settings)
+    erp_suffix = " pp" if settings.valuation.erp_mode == "difference" else "×"
+    pb_sub = "蛋卷周频（向后取值）" if latest.get("pb") is not None else "暂无数据"
+    roe_sub = "蛋卷周频（向后取值）" if latest.get("roe_pct") is not None else "暂无数据"
+    dy_sub = "官方/蛋卷当前值" if latest.get("dy_pct") is not None else "暂无数据"
+    cards = [
+        ("PE-TTM", _fmt(latest.get("pe_ttm"), 2), "滚动市盈率"),
+        ("盈利收益率", _fmt(latest.get("earnings_yield_pct"), 2, "%"), "1 / PE"),
+        ("PB", _fmt(latest.get("pb"), 2), pb_sub),
+        ("股息率", _fmt(latest.get("dy_pct"), 2, "%"), dy_sub),
+        ("股息率分位", _fmt(latest.get("dy_pctl_10y"), 0, "%"), "全收益/价格指数推导"),
+        ("ROE", _fmt(latest.get("roe_pct"), 2, "%"), roe_sub),
+        ("PE 10Y 分位", _fmt(latest.get("pe_pctl_10y"), 0, "%"), "越高越贵"),
+        ("ERP", _fmt(latest.get("erp"), 2, erp_suffix), "盈利收益率 − 10Y国债"),
+        ("格雷厄姆边际", _fmt(latest.get("graham_margin_pct"), 1, "%"), "合理PE / 当前PE − 1"),
+        ("估值温度", _fmt(latest.get("temperature"), 0), "0–100，越高越贵"),
+        ("结论", html.escape(conclusion), METHOD_LABELS.get(method, method)),
+        ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化"),
+        ("最大回撤", _fmt(latest.get("max_drawdown_pct"), 1, "%"), "全历史"),
+    ]
+    return "".join(
+        f'<div class="card"><div class="label">{html.escape(label)}</div>'
+        f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
+        for label, value, sub in cards
+    )
+
+
+def _add_line(
+    fig: go.Figure,
+    x: pd.Series,
+    y: pd.Series | None,
+    name: str,
+    color: str,
+    width: float = 2.0,
+    dash: str = "solid",
+    secondary_y: bool = False,
+) -> None:
+    """向 Plotly 图添加一条线（自动跳过全缺失序列）。
+
+    Args:
+        fig: Plotly Figure。
+        x: x 轴序列。
+        y: y 轴序列；None 或全缺失时跳过。
+        name: 图例名称。
+        color: 线色。
+        width: 线宽。
+        dash: 线型。
+        secondary_y: 是否使用右侧 y 轴。
+
+    Returns:
+        None
+    """
+    if y is None:
+        return
+    values = pd.to_numeric(y, errors="coerce")
+    if values.notna().sum() == 0:
+        return
+    trace = go.Scatter(
+        x=x,
+        y=values,
+        name=name,
+        mode="lines",
+        line=dict(color=color, width=width, dash=dash),
+        connectgaps=False,
+    )
+    if secondary_y:
+        fig.add_trace(trace, secondary_y=True)
+    else:
+        fig.add_trace(trace)
+
+
+def _add_band_fill(
+    fig: go.Figure,
+    x: pd.Series,
+    lower: pd.Series | None,
+    upper: pd.Series | None,
+    label: str,
+    color: str = "rgba(152,162,179,0.14)",
+) -> None:
+    """在图上添加 20–80 分位区间阴影。
+
+    Args:
+        fig: Plotly Figure。
+        x: x 轴序列。
+        lower: 下界（20 分位）。
+        upper: 上界（80 分位）。
+        label: 图例名称。
+        color: 填充色。
+
+    Returns:
+        None
+    """
+    if lower is None or upper is None:
+        return
+    low = pd.to_numeric(lower, errors="coerce")
+    high = pd.to_numeric(upper, errors="coerce")
+    if low.notna().sum() == 0 or high.notna().sum() == 0:
+        return
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=high,
+            mode="lines",
+            line=dict(width=0),
+            hoverinfo="skip",
+            showlegend=False,
+            name=f"{label}上界",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=low,
+            mode="lines",
+            line=dict(width=0),
+            fill="tonexty",
+            fillcolor=color,
+            hoverinfo="skip",
+            name=label,
+        )
+    )
+
+
+def _chart_layout(title: str, settings: Settings, history: pd.DataFrame) -> dict[str, Any]:
+    """生成图表通用布局。
+
+    Args:
+        title: 图标题。
+        settings: 全局配置。
+        history: 历史数据（用于确定默认 x 范围）。
+
+    Returns:
+        Plotly layout 字典。
+    """
+    layout: dict[str, Any] = {
+        "title": {"text": title, "x": 0.02, "font": {"size": 15}},
+        "template": "plotly_white",
+        "hovermode": "x unified",
+        "height": 380,
+        "margin": {"l": 55, "r": 55, "t": 55, "b": 40},
+        "legend": {"orientation": "h", "y": 1.02, "x": 0.0},
+        "xaxis": {"rangeslider": {"visible": True}, "type": "date"},
+    }
+    if not history.empty:
+        end = pd.Timestamp(history["date"].max())
+        start = end - pd.DateOffset(years=settings.report.default_window_years)
+        layout["xaxis"]["range"] = [start, end]
+    return layout
+
+
+def _empty_figure(title: str) -> go.Figure:
+    """生成“暂无数据”占位图。
+
+    Args:
+        title: 图标题。
+
+    Returns:
+        Plotly Figure。
+    """
+    fig = go.Figure()
+    fig.update_layout(
+        title={"text": title, "x": 0.02},
+        template="plotly_white",
+        height=260,
+        annotations=[
+            {
+                "text": "暂无足够数据",
+                "xref": "paper",
+                "yref": "paper",
+                "x": 0.5,
+                "y": 0.5,
+                "showarrow": False,
+                "font": {"color": "#98a2b3"},
+            }
+        ],
+    )
+    return fig
+
+
+def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
+    """生成详情页的 Plotly 图表 HTML。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+
+    Returns:
+        HTML div 字符串列表。
+    """
+    history = analysis.history
+    if history.empty or history["pe_ttm"].notna().sum() == 0:
+        figs = [
+            _empty_figure("PE-TTM 与历史分位带"),
+            _empty_figure("股债性价比（ERP）"),
+            _empty_figure("股息率（TTM）与历史分位带"),
+            _empty_figure("格雷厄姆合理 PE 与安全边际"),
+            _empty_figure("回撤与滚动波动率"),
+        ]
+        return [
+            pio.to_html(
+                fig,
+                include_plotlyjs=False,
+                full_html=False,
+                config=PLOT_CONFIG,
+                div_id=chart_id,
+            )
+            for fig, chart_id in zip(figs, CHART_IDS)
+        ]
+
+    x = history["date"]
+
+    # 1) PE 与 20/50/80 分位带
+    fig_pe = go.Figure()
+    _add_band_fill(
+        fig_pe,
+        x,
+        history.get("pe_band_p20"),
+        history.get("pe_band_p80"),
+        "PE 20–80 分位区间",
+    )
+    for column, name, dash, width in [
+        ("pe_band_p20", "20 分位", "dot", 1.2),
+        ("pe_band_p50", "50 分位", "dash", 1.2),
+        ("pe_band_p80", "80 分位", "dot", 1.2),
+    ]:
+        if column in history:
+            _add_line(fig_pe, x, history[column], name, "#98a2b3", width=width, dash=dash)
+    _add_line(fig_pe, x, history["pe_ttm"], "PE-TTM", "#175cd3", width=2.2)
+    fig_pe.update_layout(**_chart_layout("PE-TTM 与历史分位带", settings, history))
+    fig_pe.update_yaxes(title_text="PE")
+
+    # 2) ERP 与分位带
+    fig_erp = go.Figure()
+    _add_band_fill(
+        fig_erp,
+        x,
+        history.get("erp_band_p20"),
+        history.get("erp_band_p80"),
+        "ERP 20–80 分位区间",
+    )
+    for column, name, dash in [
+        ("erp_band_p20", "20 分位", "dot"),
+        ("erp_band_p50", "50 分位", "dash"),
+        ("erp_band_p80", "80 分位", "dot"),
+    ]:
+        if column in history:
+            _add_line(fig_erp, x, history[column], name, "#98a2b3", width=1.2, dash=dash)
+    _add_line(fig_erp, x, history["erp"], "ERP", "#0f9d58", width=2.2)
+    if settings.valuation.erp_mode == "difference":
+        fig_erp.add_hline(y=0, line_dash="dot", line_color="#c0c5cc")
+    fig_erp.update_layout(**_chart_layout("股债性价比（ERP）", settings, history))
+    fig_erp.update_yaxes(title_text="百分点" if settings.valuation.erp_mode == "difference" else "倍数")
+
+    # 3) 股息率（TTM）与分位带
+    if "dividend_yield_display_pct" in history and history[
+        "dividend_yield_display_pct"
+    ].notna().sum() > 0:
+        fig_dy = go.Figure()
+        _add_band_fill(
+            fig_dy,
+            x,
+            history.get("dy_band_p20"),
+            history.get("dy_band_p80"),
+            "股息率 20–80 分位区间",
+        )
+        for column, name, dash in [
+            ("dy_band_p20", "20 分位", "dot"),
+            ("dy_band_p50", "50 分位", "dash"),
+            ("dy_band_p80", "80 分位", "dot"),
+        ]:
+            if column in history:
+                _add_line(fig_dy, x, history[column], name, "#98a2b3", width=1.2, dash=dash)
+        _add_line(
+            fig_dy,
+            x,
+            history["dividend_yield_display_pct"],
+            "股息率（TTM）",
+            "#c62828",
+            width=2.2,
+        )
+        fig_dy.update_layout(**_chart_layout("股息率（TTM）与历史分位带", settings, history))
+        fig_dy.update_yaxes(title_text="股息率", ticksuffix="%")
+    else:
+        fig_dy = _empty_figure("股息率（TTM）与历史分位带")
+
+    # 4) 格雷厄姆合理 PE 与安全边际
+    fig_graham = make_subplots(specs=[[{"secondary_y": True}]])
+    _add_line(fig_graham, x, history["pe_ttm"], "当前 PE", "#175cd3", width=2.2)
+    _add_line(fig_graham, x, history["graham_fair_pe"], "格雷厄姆合理 PE", "#d93025", width=1.8, dash="dash")
+    _add_line(
+        fig_graham,
+        x,
+        history["graham_safety_margin"],
+        "安全边际",
+        "#7b1fa2",
+        width=1.6,
+        secondary_y=True,
+    )
+    fig_graham.update_layout(**_chart_layout("格雷厄姆合理 PE 与安全边际", settings, history))
+    fig_graham.update_yaxes(title_text="PE", secondary_y=False)
+    fig_graham.update_yaxes(title_text="安全边际", tickformat=".0%", secondary_y=True)
+
+    # 5) 回撤与滚动波动率
+    fig_risk = make_subplots(specs=[[{"secondary_y": True}]])
+    if "drawdown" in history:
+        fig_risk.add_trace(
+            go.Scatter(
+                x=x,
+                y=history["drawdown"],
+                name="回撤",
+                mode="lines",
+                fill="tozeroy",
+                line=dict(color="#d93025", width=1.2),
+            ),
+            secondary_y=False,
+        )
+    _add_line(
+        fig_risk,
+        x,
+        history.get("rolling_volatility"),
+        "滚动 1Y 波动",
+        "#f59e0b",
+        width=1.6,
+        secondary_y=True,
+    )
+    fig_risk.update_layout(**_chart_layout("回撤与滚动波动率", settings, history))
+    fig_risk.update_yaxes(title_text="回撤", tickformat=".0%", secondary_y=False)
+    fig_risk.update_yaxes(title_text="年化波动率", ticksuffix="%", secondary_y=True)
+
+    figs = [fig_pe, fig_erp, fig_dy, fig_graham, fig_risk]
+    return [
+        pio.to_html(
+            fig,
+            include_plotlyjs=False,
+            full_html=False,
+            config=PLOT_CONFIG,
+            div_id=chart_id,
+        )
+        for fig, chart_id in zip(figs, CHART_IDS)
+    ]
+
+
+def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> str:
+    """生成参数与口径说明块。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+        method: 结论方法。
+
+    Returns:
+        HTML 字符串。
+    """
+    latest = analysis.latest
+    graham = settings.graham
+    if analysis.index.provider == "csindex":
+        pe_ref_label = "官方静态 PE1/PE2"
+        pe_ref_value = (
+            f"{_fmt(latest.get('official_pe1'), 2)} / "
+            f"{_fmt(latest.get('official_pe2'), 2)}（总股本 / 计算用股本）"
+        )
+    else:
+        pe_ref_label = "蛋卷当前 PE"
+        pe_ref_value = _fmt(latest.get("official_pe1"), 2)
+    items = [
+        ("结论方法", METHOD_LABELS.get(method, method)),
+        ("PE 类型", settings.valuation.pe_type.upper()),
+        ("ERP 口径", "盈利收益率 − 10Y 国债" if settings.valuation.erp_mode == "difference" else "盈利收益率 / 10Y 国债"),
+        (
+            "分位带算法",
+            f"滚动 {settings.report.default_window_years:g} 年；20/50/80 分位；"
+            f"当前 PE 分位={_fmt(latest.get('pe_pctl_10y'), 0, '%')}，"
+            f"ERP 分位={_fmt(latest.get('erp_pctl_10y'), 0, '%')}",
+        ),
+        ("基准利率", analysis.index.benchmark_rate),
+        ("格雷厄姆参数", f"({graham.base_pe} + {graham.growth_multiplier}×g) × {graham.bond_adjustment} / Y"),
+        ("g 窗口/截断", f"{graham.growth_window_years:g} 年（至少 {graham.growth_min_years:g} 年），{graham.growth_min_pct:g}%–{graham.growth_max_pct:g}%"),
+        ("当前 g", _fmt(latest.get("growth_pct"), 2, "%")),
+        ("格雷厄姆结论口径", "绝对安全边际" if graham.conclusion_mode == "absolute" else "安全边际历史分位"),
+        ("当前基准利率", _fmt(latest.get("bond_yield_pct"), 3, "%")),
+        ("PE-TTM（本项目）", _fmt(latest.get("pe_ttm"), 2)),
+        (pe_ref_label, pe_ref_value),
+        (
+            "股息率（当前/自算）",
+            f"{_fmt(latest.get('dy_pct'), 2, '%')} / "
+            f"{_fmt(latest.get('dy_computed_display_pct'), 2, '%')}",
+        ),
+        ("股息率分位(10Y)", _fmt(latest.get("dy_pctl_10y"), 0, "%")),
+        ("历史区间", f"{_date_text(analysis.history['date'].min() if not analysis.history.empty else None)} ~ {_date_text(analysis.history['date'].max() if not analysis.history.empty else None)}"),
+        ("数据日期", _date_text(latest.get("date"))),
+        ("官方估值日期", _date_text(latest.get("official_date"))),
+    ]
+    if _is_num(latest.get("bond_yield_pct")) and float(latest["bond_yield_pct"]) < 3.0:
+        items.append(
+            (
+                "低利率提示",
+                "Y 低于 3%，合理 PE 对利率高度敏感，绝对安全边际请结合分位解读",
+            )
+        )
+    return "".join(
+        f"<div>{html.escape(label)}：<b>{html.escape(str(value))}</b></div>" for label, value in items
+    )
+
+
+def _components_block(analysis: IndexAnalysis) -> str:
+    """生成综合温度分项表。
+
+    Args:
+        analysis: 单指数分析。
+
+    Returns:
+        HTML 字符串。
+    """
+    labels = {
+        "pe_percentile": "PE 分位（原始方向）",
+        "pb_percentile": "PB 分位（反向）",
+        "dividend_yield_percentile": "股息率分位（反向）",
+        "earnings_yield_percentile": "盈利收益率分位",
+        "erp_percentile": "ERP 分位",
+        "graham_margin_percentile": "格雷厄姆安全边际分位",
+        "sector_neutral_percentile": "行业中性分位",
+    }
+    rows = []
+    for key, value in analysis.components.items():
+        rows.append(
+            f"<tr><td>{html.escape(labels.get(key, key))}</td>"
+            f"<td style='text-align:right'>{_fmt(value, 1)}</td></tr>"
+        )
+    if not rows:
+        rows.append("<tr><td colspan='2'>暂无可用的分项数据</td></tr>")
+    return (
+        "<table style='width:100%;border-collapse:collapse'>"
+        "<thead><tr><th style='text-align:left'>分项（越高越贵）</th>"
+        "<th style='text-align:right'>值</th></tr></thead><tbody>"
+        + "".join(rows)
+        + "</tbody></table>"
+        + f"<p class='note'>温度 = Σ(权重 × 分项) / Σ权重，缺失分项自动剔除并重新归一化；"
+        f"当前权重覆盖率 {analysis.temperature_coverage * 100:.0f}%。"
+        "PE 分位直接用原始分位；股息率/ERP/格雷厄姆边际分位取 100 − 分位，"
+        "统一为“越高越贵”。行业修正分项需行业数据接入后才会出现。</p>"
+    )
+
+
+def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> str:
+    """生成单指数详情页 HTML。
+
+    Args:
+        analysis: 单指数分析。
+        settings: 全局配置。
+        method: 结论方法。
+
+    Returns:
+        完整 HTML 字符串。
+    """
+    index = analysis.index
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    charts = _build_charts(analysis, settings)
+    plotly_js = (
+        f"<script>{get_plotlyjs()}</script>"
+        if settings.report.include_plotly_inline
+        else '<script src="https://cdn.plot.ly/plotly-3.0.1.min.js"></script>'
+    )
+    warnings_html = ""
+    if analysis.warnings:
+        warnings_html = (
+            '<div class="alert"><b>数据提示</b><ul>'
+            + "".join(f"<li>{html.escape(w)}</li>" for w in analysis.warnings)
+            + "</ul></div>"
+        )
+    chart_divs = "".join(f'<div class="chart">{chart}</div>' for chart in charts)
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(index.name)} · {html.escape(settings.report.title)}</title>
+<style>{_CSS}</style>
+{plotly_js}
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html">← 返回汇总</a>
+  <header class="page">
+    <h1>{_badge(index.color, index.badge)}{html.escape(index.name)}
+      <span class="tag">{html.escape(index.index_code)}</span>
+      <span class="tag">{html.escape(index.market)}</span></h1>
+    <div class="meta">
+      <span>数据日期：{_date_text(analysis.latest.get('date'))}</span>
+      <span>生成时间：{generated}</span>
+      <span>结论：{html.escape(conclusion_for(method, analysis.latest, settings))}</span>
+      <span>综合结论：{html.escape(conclusion_for("composite", analysis.latest, settings))}</span>
+      <span>场内：{html.escape(index.funds.etf or '—')}</span>
+      <span>场外：{html.escape(index.funds.otf or '—')}</span>
+    </div>
+  </header>
+  {warnings_html}
+  <div class="cards">{_metric_cards(analysis, settings, method)}</div>
+  <h2>参数与口径</h2>
+  <div class="panel panel-body kv">{_params_block(analysis, settings, method)}</div>
+  <div class="toolbar">
+    <label class="switch"><input type="checkbox" id="sync-x"> 联动缩放/平移（X 轴）</label>
+    <span class="note">开启后调整任意一张图的 X 轴范围，其余图会同步；默认各图独立。Y 轴因单位不同不联动。</span>
+  </div>
+  {chart_divs}
+  <p class="note">图表说明：虚线/阴影为过去 10 年滚动 20/50/80 分位带（每个日期取该日期前 10 年样本的分位数）；当前分位见“参数与口径”。</p>
+  <h2>估值温度分项</h2>
+  <div class="panel panel-body">{_components_block(analysis)}</div>
+  <p class="note">{html.escape(index.notes)}</p>
+  <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：中证指数、东方财富。生成：indexval。</footer>
+</div>
+<script>{_SYNC_JS}</script>
+</body>
+</html>"""
+
+
+def build_report(
+    analyses: Sequence[IndexAnalysis],
+    settings: Settings,
+    output_dir: str | Path | None = None,
+    method: str | None = None,
+) -> dict[str, Any]:
+    """生成汇总页与各指数详情页。
+
+    Args:
+        analyses: 分析结果列表。
+        settings: 全局配置。
+        output_dir: 输出目录；默认 settings.project.reports_dir。
+        method: 结论方法；默认 settings.valuation.method。
+
+    Returns:
+        {"summary": Path, "details": {index_id: Path}, "method": str}
+
+    Raises:
+        ValueError: method 非法。
+    """
+    chosen_method = method or settings.valuation.method
+    if chosen_method not in ALLOWED_METHODS:
+        raise ValueError(f"不支持的结论方法: {chosen_method!r}")
+    target = Path(output_dir) if output_dir else settings.project.reports_dir
+    target.mkdir(parents=True, exist_ok=True)
+
+    summary_path = target / "index.html"
+    summary_path.write_text(_summary_html(analyses, settings, chosen_method), encoding="utf-8")
+
+    details: dict[str, Path] = {}
+    for analysis in analyses:
+        path = target / f"detail_{analysis.index.id}.html"
+        path.write_text(
+            _detail_html(analysis, settings, chosen_method),
+            encoding="utf-8",
+        )
+        details[analysis.index.id] = path
+
+    return {"summary": summary_path, "details": details, "method": chosen_method}

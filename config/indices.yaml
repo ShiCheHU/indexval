@@ -1,0 +1,234 @@
+# =============================================================================
+# 指数注册表
+#
+# provider 决定估值/历史 PE 的主数据源：
+#   csindex —— 中证指数官网（历史行情 + 滚动 PE + 最新股息率）
+#   danjuan —— 蛋卷基金（周频 PE/PB/ROE + 当前股息率）
+# price_provider 决定没有中证行情时，收盘价从哪里来：
+#   cni / nasdaq / hsi / eastmoney
+# benchmark_rate 决定 ERP / 格雷厄姆使用的无风险利率。
+# danjuan_code 用于给中证指数补充 PB/ROE（中证官网不提供 PB）。
+# 基金代码来自 Money/估值.jpg 或公开资料；标注“待验证”的请在使用前确认。
+# =============================================================================
+
+indices:
+  - id: csi300
+    badge: "300"
+    name: 沪深300
+    index_code: "000300"
+    total_return_code: "H00300"
+    danjuan_code: "SH000300"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#2E7D32"
+    funds:
+      etf: "510310"       # 易方达沪深300ETF
+      otf: "021832"       # 来自估值.jpg，待验证份额类别
+    notes: "中证官方 PE-TTM 历史自 2011-06-28 起；PB/ROE 由蛋卷补充"
+
+  - id: csi_a50
+    badge: "A50"
+    name: 中证A50
+    index_code: "930050"
+    total_return_code: "930050CNY010"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2014-12-31"
+    enabled: true
+    color: "#1565C0"
+    funds:
+      etf: "159593"       # 来自估值.jpg
+      otf: "021212"       # 来自估值.jpg，待验证份额类别
+    notes: "指数 2024-01 发布；官方 PE 历史自 2023-12-28 起，分位不可信需标注；蛋卷无此指数，PB/ROE 暂缺"
+
+  - id: csi500
+    badge: "500"
+    name: 中证500
+    index_code: "000905"
+    total_return_code: "H00905"
+    danjuan_code: "SH000905"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#6A1B9A"
+    funds:
+      etf: "510580"       # 来自估值.jpg
+      otf: "025115"       # 来自估值.jpg
+    notes: "中证官方 PE-TTM 历史自 2011-06-28 起；PB/ROE 由蛋卷补充"
+
+  - id: star50
+    badge: "科创50"
+    name: 科创50
+    index_code: "000688"
+    total_return_code: "000688CNY01"
+    danjuan_code: "SH000688"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2019-12-31"
+    enabled: true
+    color: "#4527A0"
+    funds:
+      etf: "588000"       # 华夏上证科创板50ETF
+      otf: "011612"       # 华夏上证科创板50ETF联接A（待验证）
+    notes: "中证官方 PE 历史自 2019-12 起；PB/ROE 由蛋卷补充；基金代码待核对"
+
+  - id: chinext
+    badge: "创业板"
+    name: 创业板指
+    index_code: "399006"
+    total_return_code: "399606"
+    danjuan_code: "SZ399006"
+    market: CN
+    currency: CNY
+    provider: danjuan
+    price_provider: cni
+    price_code: "399006"
+    benchmark_rate: cn_10y
+    start_date: "2010-06-01"
+    enabled: true
+    color: "#00838F"
+    funds:
+      etf: "159915"       # 易方达创业板ETF
+      otf: "110026"       # 易方达创业板ETF联接A
+    notes: "国证指数行情 + 蛋卷周频 PE/PB/ROE；399606 为创业板R（全收益），用于推导历史股息率"
+
+  - id: csi300_dlv
+    badge: "300低波"
+    name: 沪深300红利低波
+    index_code: "930740"
+    total_return_code: "H20740"
+    danjuan_code: "CSI930740"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#EF6C00"
+    funds:
+      etf: "515300"       # 嘉实沪深300红利低波动ETF
+      otf: "007605"       # 嘉实沪深300红利低波动ETF联接
+    notes: "官方 PE 历史自 2018-08-08 起；PB/ROE 由蛋卷补充"
+
+  - id: csi_dlv
+    badge: "红利低波"
+    name: 中证红利低波
+    index_code: "H30269"
+    total_return_code: "H20269"
+    danjuan_code: "CSIH30269"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2005-12-30"
+    enabled: true
+    color: "#00695C"
+    funds:
+      etf: "563020"       # 易方达中证红利低波动ETF
+      otf: "021707"       # 来自估值.jpg，待验证份额类别
+    notes: "官方 PE 历史自 2013-12-05 起；PB/ROE 由蛋卷补充；场外可能还有 A 类份额"
+
+  - id: csi800
+    badge: "800"
+    name: 中证800
+    index_code: "000906"
+    total_return_code: "H00906"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#5D4037"
+    funds:
+      etf: "515810"       # 添富中证800ETF（待验证）
+      otf: "007856"       # 易方达中证800ETF联接A（待验证）
+    notes: "中证指数公司没有名为“中证A800”的指数；此处按中证800（000906）配置。若你指的是中证A500（000510），改代码即可。蛋卷无此代码，PB/ROE 暂缺"
+
+  - id: cicc300
+    badge: "中金300"
+    name: 中金优选300
+    index_code: "931069"
+    total_return_code: "H21069"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2013-12-31"
+    enabled: true
+    color: "#795548"
+    funds:
+      etf: "501060"       # 中金中证优选300指数(LOF)A（场内）
+      otf: "501060"       # 同一 LOF 的场外申购代码
+    notes: "官方名称“中证中金优选300指数”，代码 931069；蛋卷无此代码，PB/ROE 暂缺；基金代码待核对"
+
+  - id: sp500
+    badge: "S&P"
+    name: 标普500
+    index_code: "SP500"
+    danjuan_code: "SP500"
+    market: US
+    currency: USD
+    provider: danjuan
+    price_provider: nasdaq
+    price_code: "SPY"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#C62828"
+    funds:
+      etf: "513500"       # 博时标普500ETF
+      otf: null
+    notes: "估值用蛋卷 SP500 周频 PE/PB/ROE；价格用 SPY ETF 代理（SPX 不在 Nasdaq 免费接口）；股息率仅当前值；蛋卷历史约自 2016-12"
+
+  - id: ndx100
+    badge: "NDX"
+    name: 纳斯达克100
+    index_code: "NDX"
+    danjuan_code: "NDX"
+    market: US
+    currency: USD
+    provider: danjuan
+    price_provider: nasdaq
+    price_code: "NDX"
+    price_asset_class: "index"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#283593"
+    funds:
+      etf: "513100"       # 国泰纳斯达克100ETF
+      otf: null
+    notes: "估值用蛋卷 NDX 周频 PE/PB/ROE；价格用 Nasdaq 官方 NDX 日线；股息率仅当前值；QQQ 持仓适配器保留作后续成分股计算"
+
+  - id: hstech
+    badge: "HST"
+    name: 恒生科技
+    index_code: "HSTECH"
+    total_return_code: "12083.00"
+    danjuan_code: "HKHSTECH"
+    market: HK
+    currency: HKD
+    provider: danjuan
+    price_provider: hsi
+    price_code: "02083.00"
+    benchmark_rate: us_10y
+    start_date: "2020-07-27"
+    enabled: true
+    color: "#AD1457"
+    funds:
+      etf: "513180"       # 华夏恒生科技ETF(QDII)
+      otf: "013402"       # 华夏恒生科技ETF联接A（另有 013403 C 类）
+    notes: "估值用蛋卷 HKHSTECH 周频 PE/PB/ROE；价格用 HSI valueHistoryPub（约 5 年）；12083.00 为 HSTECH 全收益，用于推导历史股息率；2026-12-07 成分由 30 扩至 50"

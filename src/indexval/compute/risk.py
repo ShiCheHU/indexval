@@ -1,0 +1,257 @@
+"""风险指标计算。
+
+功能：
+    基于指数收盘价/日收益率计算年化波动、最大回撤、当前回撤、回撤修复、
+    夏普、索提诺、卡玛比率与下行波动率。
+
+约定：
+    - 输入价格序列需按时间升序；年化默认使用 252 个交易日。
+    - 最大回撤以正数表示（0.25 = 25%）。
+    - 当前回撤以非正数表示（-0.08 = 当前较历史高点低 8%）。
+    - 夏普/索提诺使用百分数形式的无风险利率输入（如 1.8 表示 1.8%）。
+
+用法：
+    from indexval.compute.risk import annualized_volatility, max_drawdown, sharpe_ratio
+    vol = annualized_volatility(returns)
+    mdd = max_drawdown(prices)
+    sharpe = sharpe_ratio(returns, risk_free_annual_pct=1.8)
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+
+def _clean_prices(prices: pd.Series) -> pd.Series:
+    """清洗价格序列。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        去缺失、升序的数值 Series；若索引可排序则排序。
+    """
+    series = pd.to_numeric(prices, errors="coerce").dropna()
+    try:
+        series = series.sort_index()
+    except TypeError:  # pragma: no cover - 非可排序索引
+        pass
+    return series.astype(float)
+
+
+def to_returns(prices: pd.Series) -> pd.Series:
+    """把价格序列转换为简单日收益率。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        收益率 Series（首个值为 nan 已去除）。
+    """
+    series = _clean_prices(prices)
+    returns = series.pct_change().dropna()
+    return returns.rename("return")
+
+
+def annualized_volatility(returns: pd.Series, periods_per_year: int = 252) -> float:
+    """计算年化波动率（百分数）。
+
+    Args:
+        returns: 日收益率序列（小数）。
+        periods_per_year: 年化周期数，默认 252。
+
+    Returns:
+        年化波动率百分数；样本不足时返回 nan。
+    """
+    series = pd.to_numeric(returns, errors="coerce").dropna()
+    if len(series) < 2:
+        return float("nan")
+    return float(series.std(ddof=1) * np.sqrt(periods_per_year) * 100.0)
+
+
+def drawdown_series(prices: pd.Series) -> pd.Series:
+    """计算逐日回撤序列。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        回撤序列（小数，<= 0），名称为 drawdown。
+    """
+    series = _clean_prices(prices)
+    if series.empty:
+        return pd.Series(dtype=float, name="drawdown")
+    peak = series.cummax()
+    drawdown = series / peak - 1.0
+    return drawdown.rename("drawdown")
+
+
+def max_drawdown(prices: pd.Series) -> float:
+    """计算历史最大回撤（正数）。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        最大回撤，0.25 表示 25%；样本为空时返回 nan。
+    """
+    drawdown = drawdown_series(prices)
+    if drawdown.empty:
+        return float("nan")
+    return float(-drawdown.min())
+
+
+def current_drawdown(prices: pd.Series) -> float:
+    """计算当前回撤（非正数）。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        最新价相对历史高点的回撤，-0.08 表示低 8%；样本为空时返回 nan。
+    """
+    drawdown = drawdown_series(prices)
+    if drawdown.empty:
+        return float("nan")
+    return float(drawdown.iloc[-1])
+
+
+def cagr(prices: pd.Series, periods_per_year: int = 252) -> float:
+    """计算价格序列的年化复合收益率（小数）。
+
+    Args:
+        prices: 价格序列；若索引为 DatetimeIndex，优先按实际年数计算。
+        periods_per_year: 无日期索引时的年化周期数。
+
+    Returns:
+        年化收益率（小数，0.08 表示 8%）；样本不足时返回 nan。
+    """
+    series = _clean_prices(prices)
+    if len(series) < 2 or float(series.iloc[0]) <= 0:
+        return float("nan")
+    if isinstance(series.index, pd.DatetimeIndex):
+        years = (series.index[-1] - series.index[0]).days / 365.25
+    else:
+        years = (len(series) - 1) / float(periods_per_year)
+    if years <= 0:
+        return float("nan")
+    return float((series.iloc[-1] / series.iloc[0]) ** (1.0 / years) - 1.0)
+
+
+def downside_deviation(
+    returns: pd.Series,
+    minimum_acceptable_return: float = 0.0,
+    periods_per_year: int = 252,
+) -> float:
+    """计算年化下行波动率（小数）。
+
+    Args:
+        returns: 日收益率序列（小数）。
+        minimum_acceptable_return: 最低可接受日收益，默认 0。
+        periods_per_year: 年化周期数。
+
+    Returns:
+        年化下行波动率（小数）；无下行样本时返回 nan。
+    """
+    series = pd.to_numeric(returns, errors="coerce").dropna()
+    if series.empty:
+        return float("nan")
+    downside = np.minimum(series.to_numpy() - minimum_acceptable_return, 0.0)
+    if np.all(downside == 0):
+        return float("nan")
+    return float(np.sqrt(np.mean(downside**2)) * np.sqrt(periods_per_year))
+
+
+def sharpe_ratio(
+    returns: pd.Series,
+    risk_free_annual_pct: float = 0.0,
+    periods_per_year: int = 252,
+) -> float:
+    """计算年化夏普比率。
+
+    Args:
+        returns: 日收益率序列（小数）。
+        risk_free_annual_pct: 年化无风险利率（百分数，如 1.8）。
+        periods_per_year: 年化周期数。
+
+    Returns:
+        夏普比率；样本不足或波动为 0 时返回 nan。
+    """
+    series = pd.to_numeric(returns, errors="coerce").dropna()
+    if len(series) < 2:
+        return float("nan")
+    rf_per_period = (risk_free_annual_pct / 100.0) / periods_per_year
+    excess = series - rf_per_period
+    std = float(excess.std(ddof=1))
+    if std == 0:
+        return float("nan")
+    return float(excess.mean() / std * np.sqrt(periods_per_year))
+
+
+def sortino_ratio(
+    returns: pd.Series,
+    risk_free_annual_pct: float = 0.0,
+    periods_per_year: int = 252,
+    minimum_acceptable_return: float = 0.0,
+) -> float:
+    """计算年化索提诺比率。
+
+    Args:
+        returns: 日收益率序列（小数）。
+        risk_free_annual_pct: 年化无风险利率（百分数）。
+        periods_per_year: 年化周期数。
+        minimum_acceptable_return: 最低可接受日收益，默认 0。
+
+    Returns:
+        索提诺比率；无下行样本时返回 nan。
+    """
+    series = pd.to_numeric(returns, errors="coerce").dropna()
+    if len(series) < 2:
+        return float("nan")
+    rf_per_period = (risk_free_annual_pct / 100.0) / periods_per_year
+    excess = series - rf_per_period
+    dd = downside_deviation(
+        series,
+        minimum_acceptable_return=minimum_acceptable_return,
+        periods_per_year=periods_per_year,
+    )
+    if not np.isfinite(dd) or dd == 0:
+        return float("nan")
+    return float(excess.mean() * periods_per_year / dd)
+
+
+def calmar_ratio(prices: pd.Series) -> float:
+    """计算卡玛比率（年化收益 / 最大回撤）。
+
+    Args:
+        prices: 价格序列。
+
+    Returns:
+        卡玛比率；最大回撤为 0 时返回 nan。
+    """
+    annual_return = cagr(prices)
+    mdd = max_drawdown(prices)
+    if not np.isfinite(annual_return) or not np.isfinite(mdd) or mdd == 0:
+        return float("nan")
+    return float(annual_return / mdd)
+
+
+def rolling_volatility(
+    returns: pd.Series,
+    window: int = 252,
+    periods_per_year: int = 252,
+) -> pd.Series:
+    """计算滚动年化波动率。
+
+    Args:
+        returns: 日收益率序列（小数）。
+        window: 滚动窗口（交易日），默认 252。
+        periods_per_year: 年化周期数。
+
+    Returns:
+        年化波动率百分数序列。
+    """
+    series = pd.to_numeric(returns, errors="coerce")
+    result = series.rolling(window=window, min_periods=max(2, window // 2)).std(ddof=1)
+    return (result * np.sqrt(periods_per_year) * 100.0).rename("rolling_volatility")
