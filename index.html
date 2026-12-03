@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>指数估值观察</title>
+<style>
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1f2933;
+  --muted: #667085;
+  --line: #e4e7ec;
+  --good: #0f9d58;
+  --mild-good: #7cb342;
+  --neutral: #607d8b;
+  --warn: #f59e0b;
+  --bad: #d93025;
+  --na: #98a2b3;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 32px 20px 60px;
+  background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 14px; line-height: 1.55;
+}
+.wrap { max-width: 1400px; margin: 0 auto; }
+header.page { margin-bottom: 22px; }
+h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: .2px; }
+h2 { font-size: 18px; margin: 28px 0 12px; }
+.meta { color: var(--muted); font-size: 13px; }
+.meta span { margin-right: 14px; white-space: nowrap; }
+.legend { margin: 12px 0 18px; color: var(--muted); font-size: 12.5px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+.alert { background: #fff8e6; border: 1px solid #f4d27a; border-radius: 10px; padding: 10px 14px; margin: 14px 0; font-size: 13px; }
+.alert summary { cursor: pointer; font-weight: 600; }
+.alert ul { margin: 8px 0 0 18px; padding: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.table-wrap { overflow-x: auto; border-radius: 14px; }
+table.summary { width: 100%; border-collapse: collapse; min-width: 1280px; }
+table.summary th, table.summary td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+table.summary th { position: sticky; top: 0; background: #fbfcfd; cursor: pointer; user-select: none; font-weight: 600; color: #344054; z-index: 2; }
+table.summary th:hover { background: #f1f4f8; }
+table.summary th:first-child, table.summary td:first-child { text-align: left; padding-left: 16px; }
+table.summary th:nth-child(2), table.summary td:nth-child(2) { text-align: left; }
+table.summary tbody tr { background: var(--panel); cursor: pointer; transition: background .12s ease; }
+table.summary tbody tr:hover { background: #f8fafc; }
+table.summary td.name { font-weight: 600; }
+.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border-radius: 9px; color: #fff; font-size: 11px; font-weight: 700; margin-right: 9px; vertical-align: middle; letter-spacing: .2px; flex-shrink: 0; }
+table.summary td.name .badge { height: 28px; font-size: 10px; }
+tr.tone-good td.conclusion { color: var(--good); font-weight: 700; }
+tr.tone-mild td.conclusion { color: var(--mild-good); font-weight: 700; }
+tr.tone-neutral td.conclusion { color: var(--neutral); font-weight: 700; }
+tr.tone-warn td.conclusion { color: var(--warn); font-weight: 700; }
+tr.tone-bad td.conclusion { color: var(--bad); font-weight: 700; }
+tr.tone-na td.conclusion { color: var(--na); }
+td.tone-good { color: var(--good); font-weight: 700; }
+td.tone-mild { color: var(--mild-good); font-weight: 700; }
+td.tone-neutral { color: var(--neutral); font-weight: 700; }
+td.tone-warn { color: var(--warn); font-weight: 700; }
+td.tone-bad { color: var(--bad); font-weight: 700; }
+td.tone-na { color: var(--na); }
+.warn-icon { color: var(--warn); margin-left: 6px; cursor: help; }
+.empty { padding: 40px; text-align: center; color: var(--muted); }
+.back { display: inline-block; color: #175cd3; text-decoration: none; margin-bottom: 10px; font-size: 13px; }
+.back:hover { text-decoration: underline; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.card .label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.card .value { font-size: 20px; font-weight: 650; letter-spacing: .2px; }
+.card .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.panel-body { padding: 16px 18px; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 20px; font-size: 13px; }
+.kv div { color: var(--muted); }
+.kv b { color: var(--text); font-weight: 600; }
+.chart { margin: 16px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 8px 2px; }
+.toolbar { display: flex; align-items: center; gap: 12px; margin: 14px 0 2px; flex-wrap: wrap; }
+.switch { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px; user-select: none; }
+.switch input { width: 16px; height: 16px; accent-color: #175cd3; }
+.note { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; }
+footer { margin-top: 34px; color: var(--muted); font-size: 12px; }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eef2f6; color: #475467; font-size: 12px; margin-left: 8px; }
+a { color: #175cd3; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="page">
+    <h1>指数估值观察</h1>
+    <div class="meta">
+      <span>数据日期：2026-12-02</span>
+      <span>生成时间：2026-12-02 23:23</span>
+      <span>结论方法：格雷厄姆安全边际（默认）</span>
+      <span>指数数量：12</span>
+    </div>
+  </header>
+  <div class="legend">颜色：<i style="background:var(--good)"></i>低估 <i style="background:var(--mild-good)"></i>偏低 <i style="background:var(--neutral)"></i>合理 <i style="background:var(--warn)"></i>偏高 <i style="background:var(--bad)"></i>高估。结论文字颜色按所选用方法；估值温度数字颜色按温度分档。点击表头排序，点击行进入详情。</div>
+  <div class="alert"><b>低利率提示</b>：当前基准利率约 1.55%。格雷厄姆合理 PE = (8.5 + 2g) × 4.4 / Y 对利率高度敏感，低利率会系统性抬高合理 PE，使绝对安全边际偏乐观。可在 settings.yaml 将 graham.conclusion_mode 改为 percentile，或参考“综合结论”列（综合温度，含股息率/ERP 分项）。</div>
+  <details class="alert"><summary>数据提示（6）</summary><ul><li><b>7 个指数</b>：综合温度仅使用可用分项，权重覆盖率 71%</li><li><b>中证A50</b>：可用历史仅 2.9 年，历史分位参考意义有限</li><li><b>5 个指数</b>：综合温度仅使用可用分项，权重覆盖率 57%</li><li><b>创业板指</b>：自算股息率与官方值差异较大（自算 0.85% vs 官方 1.26%），已按官方值比例校准；分位不受缩放影响</li><li><b>2 个指数</b>：未接入全收益指数，股息率历史分位不可用（仅显示官方当前股息率）</li><li><b>恒生科技</b>：可用历史仅 5.0 年，历史分位参考意义有限</li></ul></details>
+  <div class="panel table-wrap">
+    <table class="summary" id="summary-table">
+      <thead><tr><th data-type="text">名称</th><th data-type="num">PE-TTM</th><th data-type="num">盈利收益率</th><th data-type="num">PB</th><th data-type="num">股息率</th><th data-type="num">股息率分位(10Y)</th><th data-type="num">ROE</th><th data-type="num">PE分位(10Y)</th><th data-type="num">ERP</th><th data-type="num">格雷厄姆安全边际</th><th data-type="num">估值温度</th><th data-type="text">结论</th><th data-type="text">综合结论</th><th data-type="num">1Y波动</th><th data-type="num">最大回撤</th><th data-type="text">场内基金</th><th data-type="text">场外基金</th></tr></thead>
+      <tbody>
+<tr class="tone-good" onclick="location.href='detail_csi300.html'">
+  <td class="name" data-sort="沪深300"><span class="badge" style="background:#2E7D32">300</span>沪深300<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="13.29">13.29</td>
+  <td data-sort="7.524454477050415">7.52%</td>
+  <td data-sort="1.3544">1.35</td>
+  <td data-sort="2.96">2.96%</td>
+  <td data-sort="58.319604612850085">58%</td>
+  <td data-sort="9.93">9.93%</td>
+  <td data-sort="52.51235584843492">53%</td>
+  <td data-sort="5.973554477050415">5.97 pp</td>
+  <td data-sort="81.45244531671001">81.5%</td>
+  <td class="temperature tone-neutral" data-sort="45.54312721222699">46</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="18.097564886165536">18.1%</td>
+  <td data-sort="72.30381814469476">72.3%</td>
+  <td data-sort="510310.0">510310</td>
+  <td data-sort="21832.0">021832</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_csi_a50.html'">
+  <td class="name" data-sort="中证A50"><span class="badge" style="background:#1565C0">A50</span>中证A50<span class="warn-icon" title="可用历史仅 2.9 年，历史分位参考意义有限；综合温度仅使用可用分项，权重覆盖率 57%">⚠</span></td>
+  <td data-sort="15.46">15.46</td>
+  <td data-sort="6.468305304010349">6.47%</td>
+  <td data-sort="">—</td>
+  <td data-sort="2.95">2.95%</td>
+  <td data-sort="57.001647446457994">57%</td>
+  <td data-sort="">—</td>
+  <td data-sort="16.101694915254235">16%</td>
+  <td data-sort="4.91740530401035">4.92 pp</td>
+  <td data-sort="214.81447958913515">214.8%</td>
+  <td class="temperature tone-mild" data-sort="21.67195496647267">22</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-mild" data-sort="">偏低</td>
+  <td data-sort="16.87170502754296">16.9%</td>
+  <td data-sort="46.215378589856016">46.2%</td>
+  <td data-sort="159593.0">159593</td>
+  <td data-sort="21212.0">021212</td>
+</tr>
+<tr class="tone-neutral" onclick="location.href='detail_csi500.html'">
+  <td class="name" data-sort="中证500"><span class="badge" style="background:#6A1B9A">500</span>中证500<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="22.01">22.01</td>
+  <td data-sort="4.543389368468877">4.54%</td>
+  <td data-sort="2.0494">2.05</td>
+  <td data-sort="1.65">1.65%</td>
+  <td data-sort="35.81720872787155">36%</td>
+  <td data-sort="7.33">7.33%</td>
+  <td data-sort="57.925072046109506">58%</td>
+  <td data-sort="2.992489368468877">2.99 pp</td>
+  <td data-sort="9.563970843211077">9.6%</td>
+  <td class="temperature tone-neutral" data-sort="51.987630216294576">52</td>
+  <td class="conclusion" data-sort="">合理</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="29.16388943484168">29.2%</td>
+  <td data-sort="72.41707353077861">72.4%</td>
+  <td data-sort="510580.0">510580</td>
+  <td data-sort="25115.0">025115</td>
+</tr>
+<tr class="tone-bad" onclick="location.href='detail_star50.html'">
+  <td class="name" data-sort="科创50"><span class="badge" style="background:#4527A0">科创50</span>科创50<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="63.73">63.73</td>
+  <td data-sort="1.5691197238349286">1.57%</td>
+  <td data-sort="6.9967">7.00</td>
+  <td data-sort="0.27">0.27%</td>
+  <td data-sort="0.9122807017543859">1%</td>
+  <td data-sort="6.7299999999999995">6.73%</td>
+  <td data-sort="61.17084826762246">61%</td>
+  <td data-sort="0.018219723834928647">0.02 pp</td>
+  <td data-sort="-62.16063081344616">-62.2%</td>
+  <td class="temperature tone-warn" data-sort="60.89987252262294">61</td>
+  <td class="conclusion" data-sort="">高估</td>
+  <td class="tone-warn" data-sort="">偏高</td>
+  <td data-sort="46.83049173708699">46.8%</td>
+  <td data-sort="62.656941427891155">62.7%</td>
+  <td data-sort="588000.0">588000</td>
+  <td data-sort="11612.0">011612</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_chinext.html'">
+  <td class="name" data-sort="创业板指"><span class="badge" style="background:#00838F">创业板</span>创业板指<span class="warn-icon" title="自算股息率与官方值差异较大（自算 0.85% vs 官方 1.26%），已按官方值比例校准；分位不受缩放影响；综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="27.9497">27.95</td>
+  <td data-sort="3.5778559340529594">3.58%</td>
+  <td data-sort="3.9327">3.93</td>
+  <td data-sort="1.26">1.26%</td>
+  <td data-sort="74.2174629324547">74%</td>
+  <td data-sort="14.069999999999999">14.07%</td>
+  <td data-sort="7.80024762690879">8%</td>
+  <td data-sort="2.015255934052959">2.02 pp</td>
+  <td data-sort="203.08656326284208">203.1%</td>
+  <td class="temperature tone-mild" data-sort="23.932491273800025">24</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-mild" data-sort="">偏低</td>
+  <td data-sort="38.333207674110334">38.3%</td>
+  <td data-sort="69.73994356458194">69.7%</td>
+  <td data-sort="159915.0">159915</td>
+  <td data-sort="110026.0">110026</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_csi300_dlv.html'">
+  <td class="name" data-sort="沪深300红利低波"><span class="badge" style="background:#EF6C00">300低波</span>沪深300红利低波<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="9.94">9.94</td>
+  <td data-sort="10.06036217303823">10.06%</td>
+  <td data-sort="0.9429">0.94</td>
+  <td data-sort="4.17">4.17%</td>
+  <td data-sort="73.10543657331137">73%</td>
+  <td data-sort="9.39">9.39%</td>
+  <td data-sort="92.7512355848435">93%</td>
+  <td data-sort="8.50946217303823">8.51 pp</td>
+  <td data-sort="142.6059354385388">142.6%</td>
+  <td class="temperature tone-warn" data-sort="63.81985547694531">64</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-warn" data-sort="">偏高</td>
+  <td data-sort="12.195291021970096">12.2%</td>
+  <td data-sort="67.53619528302241">67.5%</td>
+  <td data-sort="515300.0">515300</td>
+  <td data-sort="7605.0">007605</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_csi_dlv.html'">
+  <td class="name" data-sort="中证红利低波"><span class="badge" style="background:#00695C">红利低波</span>中证红利低波<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="8.76">8.76</td>
+  <td data-sort="11.415525114155251">11.42%</td>
+  <td data-sort="0.931">0.93</td>
+  <td data-sort="4.5">4.50%</td>
+  <td data-sort="64.96500617538081">65%</td>
+  <td data-sort="10.040000000000001">10.04%</td>
+  <td data-sort="79.33305887196377">79%</td>
+  <td data-sort="9.86462511415525">9.86 pp</td>
+  <td data-sort="175.2857303948717">175.3%</td>
+  <td class="temperature tone-neutral" data-sort="59.14500812773489">59</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="13.012007952140014">13.0%</td>
+  <td data-sort="66.78999822841529">66.8%</td>
+  <td data-sort="563020.0">563020</td>
+  <td data-sort="21707.0">021707</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_csi800.html'">
+  <td class="name" data-sort="中证800"><span class="badge" style="background:#5D4037">800</span>中证800<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 57%">⚠</span></td>
+  <td data-sort="14.5">14.50</td>
+  <td data-sort="6.896551724137931">6.90%</td>
+  <td data-sort="">—</td>
+  <td data-sort="2.67">2.67%</td>
+  <td data-sort="50.7616303005352">51%</td>
+  <td data-sort="">—</td>
+  <td data-sort="55.04322766570605">55%</td>
+  <td data-sort="5.34565172413793">5.35 pp</td>
+  <td data-sort="66.31055160407419">66.3%</td>
+  <td class="temperature tone-neutral" data-sort="41.529435981885555">42</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="20.52644766774429">20.5%</td>
+  <td data-sort="71.75622193063867">71.8%</td>
+  <td data-sort="515810.0">515810</td>
+  <td data-sort="7856.0">007856</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_cicc300.html'">
+  <td class="name" data-sort="中金优选300"><span class="badge" style="background:#795548">中金300</span>中金优选300<span class="warn-icon" title="综合温度仅使用可用分项，权重覆盖率 57%">⚠</span></td>
+  <td data-sort="10.14">10.14</td>
+  <td data-sort="9.861932938856015">9.86%</td>
+  <td data-sort="">—</td>
+  <td data-sort="4.0">4.00%</td>
+  <td data-sort="80.56813503499383">81%</td>
+  <td data-sort="">—</td>
+  <td data-sort="69.15538964069063">69%</td>
+  <td data-sort="8.311032938856014">8.31 pp</td>
+  <td data-sort="137.82080850681223">137.8%</td>
+  <td class="temperature tone-neutral" data-sort="58.639822551232484">59</td>
+  <td class="conclusion" data-sort="">显著低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="13.038420561525802">13.0%</td>
+  <td data-sort="41.12317769074297">41.1%</td>
+  <td data-sort="501060.0">501060</td>
+  <td data-sort="501060.0">501060</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_sp500.html'">
+  <td class="name" data-sort="标普500"><span class="badge" style="background:#C62828">S&amp;P</span>标普500<span class="warn-icon" title="未接入全收益指数，股息率历史分位不可用（仅显示官方当前股息率）；综合温度仅使用可用分项，权重覆盖率 57%">⚠</span></td>
+  <td data-sort="22.8739">22.87</td>
+  <td data-sort="4.371794927843525">4.37%</td>
+  <td data-sort="5.168">5.17</td>
+  <td data-sort="1.09">1.09%</td>
+  <td data-sort="">—</td>
+  <td data-sort="22.59">22.59%</td>
+  <td data-sort="24.90023942537909">25%</td>
+  <td data-sort="-0.6882050721564745">-0.69 pp</td>
+  <td data-sort="28.01544891643495">28.0%</td>
+  <td class="temperature tone-neutral" data-sort="48.03866833202706">48</td>
+  <td class="conclusion" data-sort="">低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="15.00379276642147">15.0%</td>
+  <td data-sort="34.10474670449843">34.1%</td>
+  <td data-sort="513500.0">513500</td>
+  <td data-sort="">—</td>
+</tr>
+<tr class="tone-good" onclick="location.href='detail_ndx100.html'">
+  <td class="name" data-sort="纳斯达克100"><span class="badge" style="background:#283593">NDX</span>纳斯达克100<span class="warn-icon" title="未接入全收益指数，股息率历史分位不可用（仅显示官方当前股息率）；综合温度仅使用可用分项，权重覆盖率 57%">⚠</span></td>
+  <td data-sort="25.9738">25.97</td>
+  <td data-sort="3.850033495291409">3.85%</td>
+  <td data-sort="8.0416">8.04</td>
+  <td data-sort="0.51">0.51%</td>
+  <td data-sort="">—</td>
+  <td data-sort="30.959999999999997">30.96%</td>
+  <td data-sort="17.309988062077196">17%</td>
+  <td data-sort="-1.2099665047085906">-1.21 pp</td>
+  <td data-sort="28.892425711929782">28.9%</td>
+  <td class="temperature tone-neutral" data-sort="47.02023346195602">47</td>
+  <td class="conclusion" data-sort="">低估</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="23.32919007116601">23.3%</td>
+  <td data-sort="35.563139355133">35.6%</td>
+  <td data-sort="513100.0">513100</td>
+  <td data-sort="">—</td>
+</tr>
+<tr class="tone-neutral" onclick="location.href='detail_hstech.html'">
+  <td class="name" data-sort="恒生科技"><span class="badge" style="background:#AD1457">HST</span>恒生科技<span class="warn-icon" title="可用历史仅 5.0 年，历史分位参考意义有限；综合温度仅使用可用分项，权重覆盖率 71%">⚠</span></td>
+  <td data-sort="16.7647">16.76</td>
+  <td data-sort="5.964914373654166">5.96%</td>
+  <td data-sort="1.8054">1.81</td>
+  <td data-sort="1.3299999999999998">1.33%</td>
+  <td data-sort="53.78323108384458">54%</td>
+  <td data-sort="10.77">10.77%</td>
+  <td data-sort="3.0969845150774247">3%</td>
+  <td data-sort="0.904914373654166">0.90 pp</td>
+  <td data-sort="-6.629122217151973">-6.6%</td>
+  <td class="temperature tone-neutral" data-sort="44.46057129387377">44</td>
+  <td class="conclusion" data-sort="">合理</td>
+  <td class="tone-neutral" data-sort="">合理</td>
+  <td data-sort="28.57991750933369">28.6%</td>
+  <td data-sort="54.08952083838536">54.1%</td>
+  <td data-sort="513180.0">513180</td>
+  <td data-sort="13402.0">013402</td>
+</tr></tbody>
+    </table>
+  </div>
+  <p class="note">PB/ROE 来自蛋卷周频数据（无对应代码的指数显示“—”）；股息率优先显示官方/蛋卷当前值，A 股与创业板的历史分位由全收益指数与价格指数的 12 个月收益差推导。估值温度 0–100，越高越贵；温度与结论是长期赔率指标，不是短期择时信号。</p>
+  <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
+</div>
+<script>
+(function () {
+  const table = document.getElementById('summary-table');
+  if (!table) return;
+  const headers = table.querySelectorAll('thead th');
+  const tbody = table.querySelector('tbody');
+  headers.forEach(function (th, index) {
+    let dir = 1;
+    th.addEventListener('click', function () {
+      const type = th.dataset.type || 'text';
+      const rows = Array.from(tbody.querySelectorAll('tr'));
+      dir = th.dataset.dir === 'asc' ? -1 : 1;
+      headers.forEach(function (h) { h.dataset.dir = ''; h.classList.remove('sorted'); });
+      th.dataset.dir = dir === 1 ? 'asc' : 'desc';
+      th.classList.add('sorted');
+      rows.sort(function (a, b) {
+        const ca = a.children[index];
+        const cb = b.children[index];
+        const va = (ca.dataset.sort && ca.dataset.sort !== '') ? ca.dataset.sort : ca.innerText.trim();
+        const vb = (cb.dataset.sort && cb.dataset.sort !== '') ? cb.dataset.sort : cb.innerText.trim();
+        const emptyA = va === '' || va === '—' || va === '-';
+        const emptyB = vb === '' || vb === '—' || vb === '-';
+        if (emptyA && emptyB) return 0;
+        if (emptyA) return 1;
+        if (emptyB) return -1;
+        if (type === 'num') {
+          const na = parseFloat(va), nb = parseFloat(vb);
+          if (isNaN(na) && isNaN(nb)) return 0;
+          if (isNaN(na)) return 1;
+          if (isNaN(nb)) return -1;
+          return (na - nb) * dir;
+        }
+        return String(va).localeCompare(String(vb), 'zh-CN') * dir;
+      });
+      rows.forEach(function (row) { tbody.appendChild(row); });
+    });
+  });
+})();
+</script>
+</body>
+</html>
