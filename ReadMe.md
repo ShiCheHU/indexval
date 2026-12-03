@@ -86,7 +86,8 @@ Money/
 ├── 估值.jpg                    # 汇总表参考样式
 ├── pyproject.toml             # 包定义与依赖
 ├── requirements.txt           # 快速安装依赖
-├── upload_to_github.sh        # 一键上传到 GitHub（GitHub CLI）
+├── upload_to_github.sh        # 一键上传代码到 GitHub（GitHub CLI）
+├── publish_reports_pages.sh   # 把 reports/ 发布到 GitHub Pages
 ├── config/
 │   ├── settings.yaml          # 全局参数（方法、格雷厄姆参数、分位窗口、评分权重、报告阈值）
 │   └── indices.yaml           # 指数注册表（代码、数据源、基金代码、启用状态）
@@ -519,3 +520,17 @@ cd "/path/to/Money"
 ```
 
 脚本会初始化 git、创建首次提交、创建 GitHub 仓库并 push；以后再次运行会提交当前改动并 push。`data/`、`reports/` 由 `.gitignore` 排除，不会上传。
+
+### 发布报告到 GitHub Pages
+
+```bash
+./publish_reports_pages.sh
+```
+
+脚本会把仓库设为 public，将 `reports/` 推到 `gh-pages` 分支，并启用 GitHub Pages。发布后的页面：
+
+```text
+https://shichehu.github.io/indexval/
+```
+
+更新报告后重新运行 `python -m indexval.cli report`，再运行 `./publish_reports_pages.sh` 即可。`gh-pages` 分支每次都是新的单提交并 force push，避免历史无限膨胀。
