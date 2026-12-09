@@ -614,10 +614,32 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("恐慌度", _fmt(latest.get("panic_score"), 0), panic_sub),
         ("结论", html.escape(conclusion), METHOD_LABELS.get(method, method)),
         ("综合结论", html.escape(composite_conclusion), "综合温度分档"),
-        ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化，仅风险参考"),
-        ("1Y 最大回撤", _fmt(latest.get("max_drawdown_1y_pct"), 1, "%"), "近 252 个交易日"),
-        ("3Y 最大回撤", _fmt(latest.get("max_drawdown_3y_pct"), 1, "%"), "近 756 个交易日"),
-        ("回撤修复", _fmt_recovery(latest.get("drawdown_recovery")), "最近一年最大回撤"),
+        (
+            f"近{settings.risk.window_years}年波动",
+            _fmt(latest.get("vol_window_pct"), 1, "%"),
+            "年化，仅风险参考",
+        ),
+        (
+            f"近{settings.risk.window_years}年最大回撤",
+            _fmt(latest.get("max_drawdown_window_pct"), 1, "%"),
+            f"相对近{settings.risk.window_years}年滚动高点",
+        ),
+        (
+            f"近{3 if settings.risk.window_years == 1 else 1}年最大回撤",
+            _fmt(
+                latest.get(
+                    f"max_drawdown_{3 if settings.risk.window_years == 1 else 1}y_pct"
+                ),
+                1,
+                "%",
+            ),
+            "另一窗口对照",
+        ),
+        (
+            "回撤修复",
+            _fmt_recovery(latest.get("drawdown_recovery")),
+            f"近{settings.risk.window_years}年最大回撤",
+        ),
     ]
     return "".join(
         f'<div class="card"><div class="label">{html.escape(label)}</div>'
@@ -986,13 +1008,13 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
         fig_risk,
         x,
         history.get("rolling_volatility"),
-        "滚动年化波动率（252日）",
+        f"滚动年化波动率（{settings.risk.window_years}年窗口）",
         "#f59e0b",
         width=1.6,
         secondary_y=True,
     )
-    fig_risk.update_layout(**_chart_layout("回撤（距历史高点）与年化波动率", settings, history))
-    fig_risk.update_yaxes(title_text="回撤（≤0）", tickformat=".0%", secondary_y=False)
+    fig_risk.update_layout(**_chart_layout(f"回撤（相对近{settings.risk.window_years}年滚动高点）与年化波动率", settings, history))
+    fig_risk.update_yaxes(title_text=f"回撤（相对近{settings.risk.window_years}年高点，≤0）", tickformat=".0%", secondary_y=False)
     fig_risk.update_yaxes(title_text="年化波动率", ticksuffix="%", secondary_y=True)
 
     figs = [fig_pe, fig_erp, fig_dy, fig_graham, fig_risk]
@@ -1054,6 +1076,7 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
             f"{_fmt(latest.get('dy_computed_display_pct'), 2, '%')}",
         ),
         ("股息率分位(10Y)", _fmt(latest.get("dy_pctl_10y"), 0, "%")),
+        ("风险窗口", f"近 {settings.risk.window_years} 年（{settings.risk.window_years * 252} 个交易日）"),
         ("历史区间", f"{_date_text(analysis.history['date'].min() if not analysis.history.empty else None)} ~ {_date_text(analysis.history['date'].max() if not analysis.history.empty else None)}"),
         ("数据日期", _date_text(latest.get("date"))),
         ("官方估值日期", _date_text(latest.get("official_date"))),
@@ -1139,7 +1162,7 @@ def _components_block(analysis: IndexAnalysis) -> str:
     )
 
 
-def _concept_notes() -> str:
+def _concept_notes(risk_years: int = 1) -> str:
     """生成详情页指标说明。
 
     Returns:
@@ -1151,11 +1174,11 @@ def _concept_notes() -> str:
   <p><b>PE 与合理 PE</b>：当前 PE 是市场价格 / 过去 12 个月盈利；合理 PE 是格雷厄姆公式
   (8.5 + 2g) × 4.4 / Y 算出的“公平估值倍数”。当前 PE 低于合理 PE 时安全边际为正（偏低估），
   高于合理 PE 时安全边际为负（偏高估）。它是绝对估值口径，不代表短期涨跌。</p>
-  <p><b>回撤</b>：当前点位 / 历史最高点 − 1，永远 ≤ 0。0 表示正在创新高，−20% 表示比最高点低 20%。
-  图中的回撤面积不是“一直在下跌”，而是“当前离历史高点有多远”；1Y/3Y 最大回撤是最近 252/756
-  个交易日内的最大峰谷跌幅。回撤修复表示低点之后是否重新回到起点高点，未回到则为“修复中”。</p>
-  <p><b>年化波动率</b>：日收益率标准差 × √252，衡量价格波动的剧烈程度，不是收益率。
-  例如 20% 表示按过去一年日波动折算，价格典型波动幅度约 20%；数值越高，不确定性越大。
+  <p><b>回撤</b>：当前点位 / 近 {risk_years} 年滚动最高点 − 1，永远 ≤ 0。0 表示处于近 {risk_years} 年新高，
+  −20% 表示比近 {risk_years} 年最高点低 20%。图中的回撤面积不是“一直在下跌”，而是“当前离近 {risk_years} 年高点有多远”；
+  最大回撤是窗口内的最大峰谷跌幅。回撤修复表示低点之后是否重新回到起点高点，未回到则为“修复中”。</p>
+  <p><b>年化波动率</b>：近 {risk_years} 年日收益率标准差 × √252，衡量价格波动的剧烈程度，不是收益率。
+  例如 20% 表示按近 {risk_years} 年日波动折算，价格典型波动幅度约 20%；数值越高，不确定性越大。
   它只作为风险参考，不进入估值温度。</p>
 </div>
 """
@@ -1231,7 +1254,7 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
   <h2>参数与口径</h2>
   <div class="panel panel-body kv">{_params_block(analysis, settings, method)}</div>
   {_holdings_block(analysis)}
-  {_concept_notes()}
+  {_concept_notes(settings.risk.window_years)}
   <div class="toolbar range-toolbar" id="range-bar"
        data-min="{date_min}" data-max="{date_max}"
        data-default-start="{default_start}" data-default-end="{default_end}">

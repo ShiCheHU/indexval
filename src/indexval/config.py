@@ -207,6 +207,13 @@ class ScoreSettings:
 
 
 @dataclass(frozen=True)
+class RiskSettings:
+    """风险指标窗口设置。"""
+
+    window_years: int = 1
+
+
+@dataclass(frozen=True)
 class SentimentSettings:
     """市场温度/恐慌度设置。"""
 
@@ -237,6 +244,7 @@ class Settings:
     graham: GrahamSettings
     industry: IndustrySettings
     score: ScoreSettings
+    risk: RiskSettings
     sentiment: SentimentSettings
     report: ReportSettings
     schedule: Mapping[str, Any] = field(default_factory=dict)
@@ -445,6 +453,12 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         ]), "score.bands"),
     )
 
+    risk_raw = _section(data, "risk")
+    risk_window_years = int(risk_raw.get("window_years", 1))
+    if risk_window_years not in {1, 3}:
+        raise ConfigError("risk.window_years 只能是 1 或 3")
+    risk = RiskSettings(window_years=risk_window_years)
+
     sentiment_raw = _section(data, "sentiment")
     window_days = int(sentiment_raw.get("window_days", 30))
     baseline_years = float(sentiment_raw.get("baseline_years", 3.0))
@@ -500,6 +514,7 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         graham=graham,
         industry=industry,
         score=score,
+        risk=risk,
         sentiment=sentiment,
         report=report,
         schedule=schedule,

@@ -259,6 +259,31 @@ def rolling_volatility(
     return (result * np.sqrt(periods_per_year) * 100.0).rename("rolling_volatility")
 
 
+def rolling_drawdown(
+    prices: pd.Series,
+    window_days: int = 252,
+) -> pd.Series:
+    """计算相对“滚动窗口最高点”的回撤。
+
+    与全历史回撤不同，这里每个日期只和过去 window_days 个交易日的高点比较，
+    避免多年前的历史高点长期压制当前回撤。
+
+    Args:
+        prices: 价格序列。
+        window_days: 回看交易日数，默认 252（约 1 年）。
+
+    Returns:
+        回撤序列（小数，<= 0），名称为 drawdown。
+    """
+    series = _clean_prices(prices)
+    if series.empty:
+        return pd.Series(dtype=float, name="drawdown")
+    window = max(1, int(window_days))
+    min_periods = min(window, max(1, window // 4))
+    high = series.rolling(window, min_periods=min_periods).max()
+    return (series / high - 1.0).rename("drawdown")
+
+
 def max_drawdown_window(prices: pd.Series, days: int = 252) -> float:
     """计算最近 N 个交易日内的最大回撤。
 

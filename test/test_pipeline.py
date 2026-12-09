@@ -63,6 +63,9 @@ def test_analyze_index_csi300(settings, indices) -> None:
     assert 0 <= latest["pe_pctl_10y"] <= 100
     assert 0 <= latest["temperature"] <= 100
     assert latest["dy_pct"] == pytest.approx(3.2)
+    assert latest["risk_window_years"] == 1
+    assert latest["vol_window_pct"] is not None
+    assert latest["max_drawdown_window_pct"] is not None
     assert latest["market_heat"] is not None
     assert 1 <= latest["market_heat"] <= 100
     assert latest["market_heat_components"]

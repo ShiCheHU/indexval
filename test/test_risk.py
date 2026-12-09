@@ -73,3 +73,12 @@ def test_window_drawdown_and_recovery() -> None:
     recovery2 = drawdown_recovery(unrecovered, lookback_days=4)
     assert recovery2["status"] == "修复中"
     assert recovery2["recovery_days"] == 1
+
+
+def test_rolling_drawdown_uses_window_high() -> None:
+    from indexval.compute.risk import rolling_drawdown
+
+    dates = pd.bdate_range("2026-01-01", periods=4)
+    prices = pd.Series([100.0, 120.0, 90.0, 100.0], index=dates)
+    drawdown = rolling_drawdown(prices, window_days=4)
+    assert drawdown.tolist() == pytest.approx([0.0, 0.0, -0.25, -1 / 6])

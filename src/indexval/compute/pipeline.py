@@ -39,11 +39,10 @@ from indexval.compute.percentile import (
 from indexval.compute.risk import (
     annualized_volatility,
     calmar_ratio,
-    current_drawdown,
     drawdown_recovery,
-    drawdown_series,
     max_drawdown,
     max_drawdown_window,
+    rolling_drawdown,
     rolling_volatility,
     sharpe_ratio,
     sortino_ratio,
@@ -438,22 +437,27 @@ def analyze_index(
     components = {key: value for key, value in components.items() if value is not None}
     temperature_result = valuation_temperature(components, settings.score.weights)
 
-    # 风险指标（最近一年波动/夏普；回撤用全历史）
+    # 风险指标：默认使用可配置的最近 1 年或 3 年窗口。
     returns = to_returns(frame["close"])
-    last_year = returns.tail(252)
+    risk_days = int(252 * settings.risk.window_years)
+    risk_returns = returns.tail(risk_days)
     latest_row = frame.iloc[-1]
     latest_bond = _finite(latest_row.get("bond_yield_pct")) or 0.0
+    risk_drawdown = rolling_drawdown(frame["close"], risk_days)
     risk_values = {
-        "vol_1y_pct": annualized_volatility(last_year),
+        "vol_1y_pct": annualized_volatility(returns.tail(252)),
+        "vol_3y_pct": annualized_volatility(returns.tail(756)),
+        "vol_window_pct": annualized_volatility(risk_returns),
         "max_drawdown_pct": max_drawdown(frame["close"]) * 100.0,
         "max_drawdown_1y_pct": max_drawdown_window(frame["close"], 252) * 100.0,
         "max_drawdown_3y_pct": max_drawdown_window(frame["close"], 756) * 100.0,
-        "current_drawdown_pct": current_drawdown(frame["close"]) * 100.0,
-        "sharpe": sharpe_ratio(last_year, risk_free_annual_pct=latest_bond),
-        "sortino": sortino_ratio(last_year, risk_free_annual_pct=latest_bond),
+        "max_drawdown_window_pct": max_drawdown_window(frame["close"], risk_days) * 100.0,
+        "current_drawdown_pct": float(risk_drawdown.iloc[-1]) * 100.0,
+        "sharpe": sharpe_ratio(risk_returns, risk_free_annual_pct=latest_bond),
+        "sortino": sortino_ratio(risk_returns, risk_free_annual_pct=latest_bond),
         "calmar": calmar_ratio(frame["close"]),
     }
-    recovery = drawdown_recovery(frame["close"], lookback_days=252)
+    recovery = drawdown_recovery(frame["close"], lookback_days=risk_days)
     # 市场温度/恐慌度：优先用成交额，没有成交额时退回成交量。
     min_obs = settings.sentiment.min_observations
     if frame["turnover"].notna().sum() >= min_obs:
@@ -488,8 +492,8 @@ def analyze_index(
     history = history.join(pe_bands.add_prefix("pe_band_"), how="left")
     history = history.join(erp_bands.add_prefix("erp_band_"), how="left")
     history = history.join(dy_bands.add_prefix("dy_band_"), how="left")
-    history["drawdown"] = drawdown_series(frame["close"])
-    history["rolling_volatility"] = rolling_volatility(returns, window=252).reindex(history.index)
+    history["drawdown"] = risk_drawdown
+    history["rolling_volatility"] = rolling_volatility(returns, window=risk_days).reindex(history.index)
     history = history.reset_index()
 
     # 最新时点指标
@@ -572,10 +576,14 @@ def analyze_index(
         "official_date": official_date,
         "official_pe1": _finite(official.get("pe1")),
         "official_pe2": _finite(official.get("pe2")),
+        "risk_window_years": settings.risk.window_years,
         "vol_1y_pct": _finite(risk_values["vol_1y_pct"]),
+        "vol_3y_pct": _finite(risk_values["vol_3y_pct"]),
+        "vol_window_pct": _finite(risk_values["vol_window_pct"]),
         "max_drawdown_pct": _finite(risk_values["max_drawdown_pct"]),
         "max_drawdown_1y_pct": _finite(risk_values["max_drawdown_1y_pct"]),
         "max_drawdown_3y_pct": _finite(risk_values["max_drawdown_3y_pct"]),
+        "max_drawdown_window_pct": _finite(risk_values["max_drawdown_window_pct"]),
         "current_drawdown_pct": _finite(risk_values["current_drawdown_pct"]),
         "drawdown_recovery": recovery,
         "sharpe": _finite(risk_values["sharpe"]),

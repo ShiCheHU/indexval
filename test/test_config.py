@@ -24,6 +24,7 @@ def test_settings_defaults() -> None:
     assert settings.valuation.dividend_yield_lookback_days == 252
     assert settings.score.weights["pe_percentile"] == pytest.approx(1.0)
     assert [label for _, label in settings.score.bands] == ["低估", "偏低", "合理", "偏高", "高估"]
+    assert settings.risk.window_years == 1
     assert settings.sentiment.window_days == 30
     assert settings.sentiment.baseline_years == pytest.approx(3.0)
 
