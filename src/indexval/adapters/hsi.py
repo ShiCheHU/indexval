@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from io import BytesIO
 from typing import Any, Mapping
+import re
 
 import pandas as pd
 
@@ -115,3 +117,119 @@ def fetch_hsi_index_history(
             & (frame["date"] <= pd.Timestamp(end_date))
         ]
     return frame.reset_index(drop=True), payload
+
+
+HSI_HSTECH_FACTSHEET_URL = (
+    "https://www.hsi.com.hk/static/uploads/contents/zh_hk/dl_centre/"
+    "factsheets/hstechc.pdf"
+)
+CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "weight"]
+INDUSTRY_NAMES = {
+    "資訊科技業",
+    "非必需性消費",
+    "醫療保健業",
+    "金融業",
+    "工業",
+    "公用事業",
+    "地產建築業",
+    "能源業",
+    "原材料業",
+    "電訊業",
+    "綜合企業",
+}
+
+
+def parse_hsi_constituents(content: bytes) -> pd.DataFrame:
+    """解析恒生科技 factsheet PDF 中的成份股与权重。
+
+    Args:
+        content: PDF 文件字节。
+
+    Returns:
+        DataFrame，列：date、stock_code、stock_name、exchange、weight。
+
+    Raises:
+        DataSourceError: PDF 无法解析或找不到成份股表。
+    """
+    try:
+        import pdfplumber  # 延迟导入，未安装时给出明确错误
+    except ImportError as exc:  # pragma: no cover - 依赖缺失
+        raise DataSourceError(
+            "解析 HSI factsheet 需要 pdfplumber，请运行：pip install pdfplumber"
+        ) from exc
+
+    try:
+        with pdfplumber.open(BytesIO(content)) as pdf:
+            text = "\n".join((page.extract_text() or "") for page in pdf.pages)
+    except Exception as exc:  # pragma: no cover - PDF 解析器异常
+        raise DataSourceError(f"HSI factsheet PDF 解析失败: {exc}") from exc
+
+    as_of = date.today()
+    match = re.search(r"(\d{4})年(\d{1,2})[^0-9]*(\d{1,2})", text)
+    if match:
+        try:
+            as_of = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            pass
+
+    rows: list[dict[str, Any]] = []
+    in_table = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if "股票號碼" in stripped and "比重" in stripped:
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if stripped.startswith("合共"):
+            break
+        parts = stripped.split()
+        if len(parts) < 4 or not parts[0].isdigit():
+            continue
+        try:
+            weight = float(parts[-1])
+        except ValueError:
+            continue
+        code = parts[0].zfill(4)
+        industry_index = next(
+            (index for index, token in enumerate(parts[2:], start=2) if token in INDUSTRY_NAMES),
+            None,
+        )
+        name_end = industry_index if industry_index is not None else len(parts) - 1
+        name = " ".join(parts[2:name_end]).strip()
+        if not name:
+            continue
+        rows.append(
+            {
+                "date": as_of,
+                "stock_code": code,
+                "stock_name": name,
+                "exchange": "HK",
+                "weight": weight,
+            }
+        )
+    if not rows:
+        raise DataSourceError("HSI factsheet 中没有解析到成份股")
+    frame = pd.DataFrame(rows)
+    return frame.sort_values("weight", ascending=False).reset_index(drop=True)[
+        CONS_COLUMNS
+    ]
+
+
+def fetch_hsi_constituents(client: HttpClient) -> tuple[pd.DataFrame, bytes]:
+    """下载并解析恒生科技 factsheet 成份股。
+
+    Args:
+        client: HTTP 客户端。
+
+    Returns:
+        (DataFrame, 原始 PDF 字节)。
+
+    Raises:
+        DataSourceError: 下载或解析失败。
+    """
+    content = client.get_bytes(
+        HSI_HSTECH_FACTSHEET_URL,
+        headers={"Referer": "https://www.hsi.com.hk/"},
+    )
+    return parse_hsi_constituents(content), content

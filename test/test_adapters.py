@@ -8,6 +8,8 @@ import pandas as pd
 import pytest
 
 from indexval.adapters.eastmoney import parse_eastmoney_history
+from indexval.adapters.ssga import parse_spy_holdings
+from indexval.adapters.cni import parse_cni_constituents
 from indexval.adapters.csindex import (
     parse_index_perf,
     parse_indicator,
@@ -203,7 +205,7 @@ def test_parse_danjuan_detail_and_history() -> None:
 
 
 def test_parse_cni_history() -> None:
-    from indexval.adapters.cni import parse_cni_history
+    from indexval.adapters.cni import parse_cni_constituents, parse_cni_history
 
     payload = {
         "data": {
@@ -284,3 +286,41 @@ def test_parse_eastmoney_history() -> None:
     assert frame["close"].tolist() == pytest.approx([0.435, 0.437])
     assert frame["volume"].tolist() == pytest.approx([1000000.0, 2000000.0])
     assert frame["turnover"].tolist() == pytest.approx([4350000.0, 8740000.0])
+
+
+def test_parse_cni_constituents() -> None:
+    payload = {
+        "data": {
+            "rows": [
+                {"dateStr": "2026-12-09", "seccode": "300750", "secname": "宁德时代", "weight": "12.98"},
+                {"dateStr": "2026-12-09", "seccode": "300308", "secname": "中际旭创", "weight": "8.67"},
+            ]
+        }
+    }
+    frame = parse_cni_constituents(payload)
+    assert len(frame) == 2
+    assert frame["stock_code"].tolist() == ["300750", "300308"]
+    assert frame["weight"].tolist() == pytest.approx([12.98, 8.67])
+    assert frame["date"].iloc[0] == pd.Timestamp("2026-12-09")
+
+
+def test_parse_spy_holdings() -> None:
+    raw = pd.DataFrame(
+        [
+            ["Fund Name:", "SPDR S&P 500 ETF Trust", None, None, None],
+            ["Ticker Symbol:", "SPY", None, None, None],
+            ["Holdings:", "As of 09-Dec-2026", None, None, None],
+            [None, None, None, None, None],
+            ["Name", "Ticker", "Identifier", "SEDOL", "Weight"],
+            ["APPLE INC", "AAPL", "037833100", "2046251", 8.23],
+            ["MICROSOFT CORP", "MSFT", "594918104", "2588173", 5.64],
+        ]
+    )
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        raw.to_excel(writer, index=False, header=False)
+    frame = parse_spy_holdings(buffer.getvalue())
+    assert len(frame) == 2
+    assert frame["stock_code"].tolist() == ["AAPL", "MSFT"]
+    assert frame["weight"].tolist() == pytest.approx([8.23, 5.64])
+    assert frame["date"].iloc[0].isoformat() == "2026-12-09"

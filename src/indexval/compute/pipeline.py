@@ -40,8 +40,10 @@ from indexval.compute.risk import (
     annualized_volatility,
     calmar_ratio,
     current_drawdown,
+    drawdown_recovery,
     drawdown_series,
     max_drawdown,
+    max_drawdown_window,
     rolling_volatility,
     sharpe_ratio,
     sortino_ratio,
@@ -77,6 +79,7 @@ class IndexAnalysis:
     temperature_coverage: float
     conclusion: str
     warnings: list[str] = field(default_factory=list)
+    holdings: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def graham_params_from_settings(settings: Settings) -> GrahamParams:
@@ -211,6 +214,7 @@ def analyze_index(
     settings: Settings,
     latest_official: Mapping[str, Any] | None = None,
     total_return: pd.DataFrame | None = None,
+    holdings: pd.DataFrame | None = None,
 ) -> IndexAnalysis:
     """计算单个指数的完整分析结果。
 
@@ -222,6 +226,8 @@ def analyze_index(
         latest_official: 最新官方估值字典（date/pe1/pe2/dy1/dy2），可为 None。
         total_return: 全收益指数日频数据（date、close），用于推导历史股息率；
             可为 None，此时只显示官方当前股息率、不参与分位/温度。
+        holdings: 最新成分权重（stock_code、stock_name、weight 等），用于详情页
+            的持仓表；可为 None。
 
     Returns:
         IndexAnalysis。
@@ -294,6 +300,7 @@ def analyze_index(
     # 历史股息率：全收益指数 / 价格指数的 12 个月收益差
     lookback = int(settings.valuation.dividend_yield_lookback_days)
     dividend_scale = 1.0
+    frame["dividend_yield_raw_pct"] = np.nan
     frame["dividend_yield_pct"] = np.nan
     if total_return is not None and not total_return.empty and lookback > 0:
         tr_frame = total_return[["date", "close"]].copy()
@@ -310,8 +317,15 @@ def analyze_index(
         tr_series = tr_frame["close"].reindex(frame.index)
         growth_tr = tr_series / tr_series.shift(lookback)
         growth_price = frame["close"] / frame["close"].shift(lookback)
-        frame["dividend_yield_pct"] = (growth_tr / growth_price - 1.0) * 100.0
-        valid_dy = frame["dividend_yield_pct"].dropna()
+        frame["dividend_yield_raw_pct"] = (growth_tr / growth_price - 1.0) * 100.0
+        # 12 个月窗口会在分红季集中滚入/滚出，导致台阶式跳变；
+        # 用因果指数平滑（半衰期 20 个交易日）压低台阶，保留趋势。
+        frame["dividend_yield_pct"] = (
+            frame["dividend_yield_raw_pct"]
+            .ewm(halflife=20, min_periods=5, adjust=False)
+            .mean()
+        )
+        valid_dy = frame["dividend_yield_raw_pct"].dropna()
         if valid_dy.empty:
             warnings.append("全收益指数历史不足，无法计算历史股息率分位")
         else:
@@ -432,11 +446,14 @@ def analyze_index(
     risk_values = {
         "vol_1y_pct": annualized_volatility(last_year),
         "max_drawdown_pct": max_drawdown(frame["close"]) * 100.0,
+        "max_drawdown_1y_pct": max_drawdown_window(frame["close"], 252) * 100.0,
+        "max_drawdown_3y_pct": max_drawdown_window(frame["close"], 756) * 100.0,
         "current_drawdown_pct": current_drawdown(frame["close"]) * 100.0,
         "sharpe": sharpe_ratio(last_year, risk_free_annual_pct=latest_bond),
         "sortino": sortino_ratio(last_year, risk_free_annual_pct=latest_bond),
         "calmar": calmar_ratio(frame["close"]),
     }
+    recovery = drawdown_recovery(frame["close"], lookback_days=252)
     # 市场温度/恐慌度：优先用成交额，没有成交额时退回成交量。
     min_obs = settings.sentiment.min_observations
     if frame["turnover"].notna().sum() >= min_obs:
@@ -557,7 +574,10 @@ def analyze_index(
         "official_pe2": _finite(official.get("pe2")),
         "vol_1y_pct": _finite(risk_values["vol_1y_pct"]),
         "max_drawdown_pct": _finite(risk_values["max_drawdown_pct"]),
+        "max_drawdown_1y_pct": _finite(risk_values["max_drawdown_1y_pct"]),
+        "max_drawdown_3y_pct": _finite(risk_values["max_drawdown_3y_pct"]),
         "current_drawdown_pct": _finite(risk_values["current_drawdown_pct"]),
+        "drawdown_recovery": recovery,
         "sharpe": _finite(risk_values["sharpe"]),
         "sortino": _finite(risk_values["sortino"]),
         "calmar": _finite(risk_values["calmar"]),
@@ -585,4 +605,5 @@ def analyze_index(
         temperature_coverage=float(temperature_result.coverage),
         conclusion=conclusion,
         warnings=warnings,
+        holdings=(holdings.copy() if holdings is not None else pd.DataFrame()),
     )

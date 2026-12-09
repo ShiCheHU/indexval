@@ -35,7 +35,10 @@ import numpy as np
 import pandas as pd
 
 from indexval.adapters.base import DataSourceError, HttpClient
-from indexval.adapters.cni import fetch_cni_index_history
+from indexval.adapters.cni import (
+    fetch_cni_constituents,
+    fetch_cni_index_history,
+)
 from indexval.adapters.csindex import (
     fetch_index_perf,
     fetch_indicator,
@@ -43,9 +46,14 @@ from indexval.adapters.csindex import (
 )
 from indexval.adapters.danjuan import fetch_danjuan_valuation
 from indexval.adapters.eastmoney import fetch_eastmoney_history
-from indexval.adapters.hsi import fetch_hsi_index_history
+from indexval.adapters.hsi import (
+    fetch_hsi_constituents,
+    fetch_hsi_index_history,
+)
 from indexval.adapters.nasdaq import fetch_nasdaq_history
+from indexval.adapters.qqq import fetch_qqq_holdings
 from indexval.adapters.rates import fetch_eastmoney_yields
+from indexval.adapters.ssga import fetch_spy_holdings
 from indexval.compute.pipeline import IndexAnalysis, analyze_index
 from indexval.config import (
     ALLOWED_METHODS,
@@ -389,6 +397,78 @@ def _fetch_csindex_index(
         LOGGER.info("  当前权重：%s 行", weight_count)
 
 
+def _normalize_holdings(frame: pd.DataFrame, exchange: str) -> pd.DataFrame:
+    """把不同来源的持仓转换为 index_weights 标准列。
+
+    Args:
+        frame: 原始持仓 DataFrame。
+        exchange: 默认交易所标签（CN/US/HK）。
+
+    Returns:
+        DataFrame，列：date、stock_code、stock_name、exchange、weight。
+    """
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=["date", "stock_code", "stock_name", "exchange", "weight"])
+    stock_code = frame["stock_code"] if "stock_code" in frame.columns else frame.get("ticker")
+    stock_name = frame["stock_name"] if "stock_name" in frame.columns else frame.get("issuer_name")
+    weight = frame["weight"] if "weight" in frame.columns else frame.get("weight_pct")
+    if stock_code is None or stock_name is None or weight is None:
+        raise ValueError("持仓数据缺少 stock_code/stock_name/weight")
+    return pd.DataFrame(
+        {
+            "date": pd.to_datetime(frame["date"], errors="coerce"),
+            "stock_code": stock_code.astype(str),
+            "stock_name": stock_name.astype(str),
+            "exchange": frame["exchange"] if "exchange" in frame.columns else exchange,
+            "weight": pd.to_numeric(weight, errors="coerce"),
+        }
+    ).dropna(subset=["date", "stock_code", "weight"])
+
+
+def _fetch_holdings_for_index(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    index_cfg: Any,
+) -> int:
+    """抓取非中证指数的持仓权重。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        index_cfg: 指数配置。
+
+    Returns:
+        写入的持仓行数；未配置来源时返回 0。
+    """
+    index_id = index_cfg.id
+    if index_id == "chinext":
+        frame, raw = fetch_cni_constituents(client, index_cfg.index_code)
+        archive_json(settings.project.data_dir, "cni", f"cons_{index_cfg.index_code}", raw)
+        source = "cni"
+    elif index_id == "ndx100":
+        frame, raw = fetch_qqq_holdings()
+        archive_json(settings.project.data_dir, "qqq", "holdings", raw)
+        source = "qqq"
+    elif index_id == "sp500":
+        frame, content = fetch_spy_holdings(client)
+        archive_bytes(settings.project.data_dir, "ssga", "spy_holdings", content, suffix=".xlsx")
+        source = "ssga"
+    elif index_id == "hstech":
+        frame, content = fetch_hsi_constituents(client)
+        archive_bytes(settings.project.data_dir, "hsi", "hstech_holdings", content, suffix=".pdf")
+        source = "hsi"
+    else:
+        return 0
+
+    exchange = "CN" if index_id == "chinext" else ("HK" if index_id == "hstech" else "US")
+    normalized = _normalize_holdings(frame, exchange=exchange)
+    count = db.upsert_weights(conn, index_id, normalized, source=source)
+    LOGGER.info("  持仓权重：%s 行（%s）", count, source)
+    return count
+
+
 def _fetch_danjuan_index(
     client: HttpClient,
     conn: Any,
@@ -424,23 +504,26 @@ def _fetch_danjuan_index(
         raise DataSourceError(f"{index_cfg.name}: 价格源返回空数据")
 
     if index_cfg.volume_provider:
-        volume, volume_raw = _fetch_volume_proxy(client, index_cfg, today)
-        archive_json(
-            settings.project.data_dir,
-            str(index_cfg.volume_provider),
-            f"{index_cfg.volume_code}_volume",
-            volume_raw,
-        )
-        price = price.drop(columns=["volume"], errors="ignore")
-        volume = volume.rename(columns={"volume": "volume_proxy"})
-        price = pd.merge_asof(
-            price.sort_values("date"),
-            volume.sort_values("date"),
-            on="date",
-            direction="backward",
-        )
-        price = price.rename(columns={"volume_proxy": "volume"})
-        LOGGER.info("  成交量代理：%s（%s 行）", index_cfg.volume_code, len(volume))
+        try:
+            volume, volume_raw = _fetch_volume_proxy(client, index_cfg, today)
+            archive_json(
+                settings.project.data_dir,
+                str(index_cfg.volume_provider),
+                f"{index_cfg.volume_code}_volume",
+                volume_raw,
+            )
+            price = price.drop(columns=["volume"], errors="ignore")
+            volume = volume.rename(columns={"volume": "volume_proxy"})
+            price = pd.merge_asof(
+                price.sort_values("date"),
+                volume.sort_values("date"),
+                on="date",
+                direction="backward",
+            )
+            price = price.rename(columns={"volume_proxy": "volume"})
+            LOGGER.info("  成交量代理：%s（%s 行）", index_cfg.volume_code, len(volume))
+        except (DataSourceError, ValueError, OSError) as exc:
+            LOGGER.warning("  %s 成交量代理失败，继续无成交量: %s", index_cfg.name, exc)
 
     archive_json(
         settings.project.data_dir,
@@ -494,6 +577,10 @@ def _fetch_danjuan_index(
         _danjuan_latest_frame(detail),
         source="danjuan",
     )
+    try:
+        _fetch_holdings_for_index(client, conn, settings, index_cfg)
+    except (DataSourceError, ValueError, OSError) as exc:
+        LOGGER.warning("  %s 的持仓抓取失败: %s", index_cfg.name, exc)
 
 
 def _merge_fundamentals(
@@ -635,9 +722,10 @@ def _load_analyses(
             rates = db.load_rates(conn, start=start)
             total_return = db.load_index_total_return(conn, index_cfg.id, start=start)
             official = db.load_latest_valuation(conn, index_cfg.id)
+            holdings = db.load_weights(conn, index_cfg.id)
             try:
                 analysis = analyze_index(
-                    index_cfg, daily, rates, settings, official, total_return
+                    index_cfg, daily, rates, settings, official, total_return, holdings
                 )
             except ValueError as exc:
                 LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)

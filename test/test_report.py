@@ -49,10 +49,14 @@ def test_build_report(tmp_path) -> None:
     assert "格雷厄姆" in summary_text
     assert "市场温度" in summary_text
     assert "恐慌度" in summary_text
+    assert "PE分位" in summary_text
+    assert "PB分位" in summary_text
     assert "class=\"badge\"" not in summary_text
     assert "沪深300" in detail_text
     assert "plotly" in detail_text.lower()
     assert "PE-TTM" in detail_text
+    assert 'id="range-start"' in detail_text
+    assert "持仓权重" in detail_text
 
 
 def test_build_report_empty(tmp_path) -> None:

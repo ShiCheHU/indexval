@@ -35,7 +35,6 @@ from plotly.offline import get_plotlyjs
 from plotly.subplots import make_subplots
 
 from indexval.compute.pipeline import IndexAnalysis, conclusion_for
-from indexval.compute.score import band_for_value
 from indexval.config import ALLOWED_METHODS, Settings
 
 PLOT_CONFIG = {
@@ -129,6 +128,20 @@ td.tone-na { color: var(--na); }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 .back { display: inline-block; color: #175cd3; text-decoration: none; margin-bottom: 10px; font-size: 13px; }
 .back:hover { text-decoration: underline; }
+.range-toolbar { flex-wrap: wrap; gap: 8px; }
+.range-toolbar label { font-weight: 600; color: #344054; }
+.range-toolbar input[type="date"] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; color: var(--text); background: var(--panel); }
+.range-toolbar button { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 6px 10px; font: inherit; color: var(--text); cursor: pointer; }
+.range-toolbar button:hover { background: #f1f4f8; }
+.range-toolbar .preset { color: var(--muted); }
+.holdings-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+table.holdings { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.holdings th, table.holdings td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+table.holdings th { position: sticky; top: 0; background: #fbfcfd; z-index: 1; font-weight: 600; color: #344054; }
+table.holdings th:nth-child(1), table.holdings td:nth-child(1) { text-align: right; width: 48px; color: var(--muted); }
+table.holdings th:nth-child(2), table.holdings td:nth-child(2) { text-align: left; }
+table.holdings th:nth-child(3), table.holdings td:nth-child(3) { text-align: left; }
+table.holdings tbody tr:hover { background: #f8fafc; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0 8px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
 .card .label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
@@ -192,6 +205,67 @@ _SYNC_JS = """
         const range = extractRange(event);
         if (range) applyRange(id, range);
       });
+    });
+  });
+})();
+"""
+
+_RANGE_JS = """
+(function () {
+  const ids = ['chart-pe', 'chart-erp', 'chart-dy', 'chart-graham', 'chart-risk'];
+  const startEl = document.getElementById('range-start');
+  const endEl = document.getElementById('range-end');
+  const bar = document.getElementById('range-bar');
+  if (!startEl || !endEl || !bar) return;
+  const min = bar.dataset.min;
+  const max = bar.dataset.max;
+  const defaultStart = bar.dataset.defaultStart;
+  const defaultEnd = bar.dataset.defaultEnd;
+
+  function applyRange(start, end) {
+    if (!start || !end) return;
+    if (start > end) { const tmp = start; start = end; end = tmp; }
+    startEl.value = start;
+    endEl.value = end;
+    ids.forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el && typeof Plotly !== 'undefined') {
+        Plotly.relayout(el, {'xaxis.range': [start, end]});
+      }
+    });
+  }
+
+  function formatDate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + day;
+  }
+
+  function shiftYears(years) {
+    const d = new Date(max + 'T00:00:00');
+    d.setFullYear(d.getFullYear() - years);
+    let value = formatDate(d);
+    if (value < min) value = min;
+    applyRange(value, max);
+  }
+
+  document.getElementById('range-apply').addEventListener('click', function () {
+    applyRange(startEl.value, endEl.value);
+  });
+  document.getElementById('range-reset').addEventListener('click', function () {
+    applyRange(defaultStart, defaultEnd);
+  });
+  bar.querySelectorAll('[data-range]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      const value = button.dataset.range;
+      if (value === 'all') applyRange(min, max);
+      else shiftYears(parseInt(value, 10));
+    });
+  });
+  [startEl, endEl].forEach(function (el) {
+    el.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') applyRange(startEl.value, endEl.value);
     });
   });
 })();
@@ -267,6 +341,24 @@ def _fmt(value: Any, digits: int = 2, suffix: str = "") -> str:
     if not _is_num(value):
         return "—"
     return f"{float(value):,.{digits}f}{suffix}"
+
+
+def _fmt_recovery(value: Any) -> str:
+    """格式化回撤修复状态。
+
+    Args:
+        value: drawdown_recovery 字典。
+
+    Returns:
+        如“已修复（20日）”“修复中（35日）”；缺失时“—”。
+    """
+    if not isinstance(value, Mapping):
+        return "—"
+    status = str(value.get("status", "—"))
+    days = value.get("recovery_days")
+    if status in {"已修复", "修复中"} and days is not None:
+        return f"{status}（{int(days)}日）"
+    return status
 
 
 def _sort_attr(value: Any) -> str:
@@ -370,27 +462,13 @@ def _summary_row(
     latest = analysis.latest
     conclusion = conclusion_for(method, latest, settings)
     tone = _tone(conclusion)
-    pe_pctl = latest.get("pe_pctl_10y")
-    pe_conclusion = (
-        band_for_value(
-            100.0 - float(pe_pctl),
-            settings.report.cheap_percentile_conclusion_bands,
-        )
-        if _is_num(pe_pctl)
-        else None
-    )
-    alt_html = ""
-    title_text = f"结论：{conclusion}"
-    if pe_conclusion and pe_conclusion != conclusion:
-        alt_html = f'<span class="sub">PE分位：{html.escape(pe_conclusion)}</span>'
-        title_text += f"；PE分位：{pe_conclusion}"
     return f"""
 <tr class="tone-{tone}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
   <td class="name" data-sort="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
-  <td class="conclusion" title="{html.escape(title_text)}" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}{alt_html}</td>
+  <td class="conclusion" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}</td>
   <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
-  <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
-  <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
+  <td {_sort_attr(latest.get('pe_pctl_10y'))}>{_fmt(latest.get('pe_pctl_10y'), 0, '%')}</td>
+  <td {_sort_attr(latest.get('pb_pctl_10y'))}>{_fmt(latest.get('pb_pctl_10y'), 0, '%')}</td>
   <td class="temperature" {_sort_attr(latest.get('market_heat'))}>{_fmt(latest.get('market_heat'), 0)}</td>
   <td {_sort_attr(latest.get('panic_score'))}>{_fmt(latest.get('panic_score'), 0)}</td>
 </tr>"""
@@ -444,8 +522,8 @@ def _summary_html(
         ("名称", "text"),
         ("结论", "text"),
         ("股息率", "num"),
-        ("市盈率", "num"),
-        ("市净率", "num"),
+        ("PE分位", "num"),
+        ("PB分位", "num"),
         ("市场温度", "num"),
         ("恐慌度", "num"),
     ]
@@ -480,7 +558,7 @@ def _summary_html(
       <tbody>{rows}</tbody>
     </table>
   </div>
-  <p class="note">表格只保留结论、股息率、市盈率、市净率、市场温度与恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。结论下方小字是 PE 分位口径（与主结论不同时才显示）。市场温度 1–100 越高表示近期成交越活跃；恐慌度 1–100 越高表示下跌日成交占比越大；估值温度在详情页单独展示。</p>
+  <p class="note">表格只保留结论、股息率、PE分位、PB分位、市场温度与恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。市场温度 1–100 越高表示近期成交越活跃；恐慌度 1–100 越高表示下跌日成交占比越大；估值温度在详情页单独展示。</p>
   <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
 </div>
 <script>{_SORT_JS}</script>
@@ -536,14 +614,73 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("恐慌度", _fmt(latest.get("panic_score"), 0), panic_sub),
         ("结论", html.escape(conclusion), METHOD_LABELS.get(method, method)),
         ("综合结论", html.escape(composite_conclusion), "综合温度分档"),
-        ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化"),
-        ("最大回撤", _fmt(latest.get("max_drawdown_pct"), 1, "%"), "全历史"),
+        ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化，仅风险参考"),
+        ("1Y 最大回撤", _fmt(latest.get("max_drawdown_1y_pct"), 1, "%"), "近 252 个交易日"),
+        ("3Y 最大回撤", _fmt(latest.get("max_drawdown_3y_pct"), 1, "%"), "近 756 个交易日"),
+        ("回撤修复", _fmt_recovery(latest.get("drawdown_recovery")), "最近一年最大回撤"),
     ]
     return "".join(
         f'<div class="card"><div class="label">{html.escape(label)}</div>'
         f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
         for label, value, sub in cards
     )
+
+
+def _holdings_block(analysis: IndexAnalysis) -> str:
+    """生成详情页持仓权重表。
+
+    Args:
+        analysis: 单指数分析（holdings 可空）。
+
+    Returns:
+        HTML 字符串。
+    """
+    holdings = analysis.holdings
+    if holdings is None or holdings.empty:
+        return (
+            '<h2>持仓权重</h2>'
+            '<div class="panel panel-body note">暂无持仓数据；运行 '
+            '<code>python -m indexval.cli fetch</code> 抓取。</div>'
+        )
+
+    frame = holdings.copy()
+    frame["weight"] = pd.to_numeric(frame["weight"], errors="coerce")
+    frame = frame.dropna(subset=["weight"]).sort_values("weight", ascending=False)
+    if frame.empty:
+        return (
+            '<h2>持仓权重</h2>'
+            '<div class="panel panel-body note">暂无有效持仓权重。</div>'
+        )
+
+    source_labels = {
+        "csindex": "中证指数",
+        "cni": "国证指数（仅前十大权重）",
+        "qqq": "Invesco QQQ",
+        "ssga": "SPDR SPY",
+        "hsi": "恒生指数公司",
+    }
+    source = str(frame["source"].iloc[0]) if "source" in frame.columns else ""
+    source_label = source_labels.get(source, source or "—")
+    as_of = _date_text(frame["as_of"].iloc[0]) if "as_of" in frame.columns else "—"
+    total = frame["weight"].sum()
+    rows = "".join(
+        f"<tr><td>{rank}</td><td>{html.escape(str(row.get('stock_code', '')))}</td>"
+        f"<td>{html.escape(str(row.get('stock_name', '')))}</td>"
+        f"<td>{_fmt(row.get('weight'), 2, '%')}</td></tr>"
+        for rank, (_, row) in enumerate(frame.iterrows(), start=1)
+    )
+    return f"""
+<h2>持仓权重</h2>
+<div class="panel panel-body">
+  <p class="note">数据日期：{as_of}；共 {len(frame)} 只；来源：{html.escape(source_label)}；权重合计：{_fmt(total, 2, '%')}。</p>
+  <div class="holdings-wrap">
+    <table class="holdings">
+      <thead><tr><th>#</th><th>代码</th><th>名称</th><th>权重</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </div>
+</div>
+"""
 
 
 def _add_line(
@@ -713,9 +850,9 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
         figs = [
             _empty_figure("PE-TTM 与历史分位带"),
             _empty_figure("股债性价比（ERP）"),
-            _empty_figure("股息率（TTM）与历史分位带"),
+            _empty_figure("股息率（TTM，20日指数平滑）与历史分位带"),
             _empty_figure("格雷厄姆合理 PE 与安全边际"),
-            _empty_figure("回撤与滚动波动率"),
+            _empty_figure("回撤（距历史高点）与年化波动率"),
         ]
         return [
             pio.to_html(
@@ -731,7 +868,7 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
     x = history["date"]
 
     # 1) PE 与 20/50/80 分位带
-    fig_pe = go.Figure()
+    fig_pe = make_subplots(specs=[[{"secondary_y": True}]])
     _add_band_fill(
         fig_pe,
         x,
@@ -747,8 +884,18 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
         if column in history:
             _add_line(fig_pe, x, history[column], name, "#98a2b3", width=width, dash=dash)
     _add_line(fig_pe, x, history["pe_ttm"], "PE-TTM", "#175cd3", width=2.2)
-    fig_pe.update_layout(**_chart_layout("PE-TTM 与历史分位带", settings, history))
-    fig_pe.update_yaxes(title_text="PE")
+    _add_line(
+        fig_pe,
+        x,
+        history.get("close"),
+        "指数点位",
+        "#f59e0b",
+        width=1.4,
+        secondary_y=True,
+    )
+    fig_pe.update_layout(**_chart_layout("PE-TTM、指数点位与历史分位带", settings, history))
+    fig_pe.update_yaxes(title_text="PE", secondary_y=False)
+    fig_pe.update_yaxes(title_text="指数点位", secondary_y=True)
 
     # 2) ERP 与分位带
     fig_erp = go.Figure()
@@ -795,14 +942,14 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
             fig_dy,
             x,
             history["dividend_yield_display_pct"],
-            "股息率（TTM）",
+            "股息率（TTM，20日指数平滑）",
             "#c62828",
             width=2.2,
         )
-        fig_dy.update_layout(**_chart_layout("股息率（TTM）与历史分位带", settings, history))
+        fig_dy.update_layout(**_chart_layout("股息率（TTM，20日指数平滑）与历史分位带", settings, history))
         fig_dy.update_yaxes(title_text="股息率", ticksuffix="%")
     else:
-        fig_dy = _empty_figure("股息率（TTM）与历史分位带")
+        fig_dy = _empty_figure("股息率（TTM，20日指数平滑）与历史分位带")
 
     # 4) 格雷厄姆合理 PE 与安全边际
     fig_graham = make_subplots(specs=[[{"secondary_y": True}]])
@@ -828,7 +975,7 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
             go.Scatter(
                 x=x,
                 y=history["drawdown"],
-                name="回撤",
+                name="回撤（当前距历史高点，≤0）",
                 mode="lines",
                 fill="tozeroy",
                 line=dict(color="#d93025", width=1.2),
@@ -839,13 +986,13 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
         fig_risk,
         x,
         history.get("rolling_volatility"),
-        "滚动 1Y 波动",
+        "滚动年化波动率（252日）",
         "#f59e0b",
         width=1.6,
         secondary_y=True,
     )
-    fig_risk.update_layout(**_chart_layout("回撤与滚动波动率", settings, history))
-    fig_risk.update_yaxes(title_text="回撤", tickformat=".0%", secondary_y=False)
+    fig_risk.update_layout(**_chart_layout("回撤（距历史高点）与年化波动率", settings, history))
+    fig_risk.update_yaxes(title_text="回撤（≤0）", tickformat=".0%", secondary_y=False)
     fig_risk.update_yaxes(title_text="年化波动率", ticksuffix="%", secondary_y=True)
 
     figs = [fig_pe, fig_erp, fig_dy, fig_graham, fig_risk]
@@ -932,6 +1079,15 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
                 f"下跌占比 {_fmt(panic_parts.get('sell_share'), 1, '%')}",
             )
         )
+    recovery = latest.get("drawdown_recovery") or {}
+    if isinstance(recovery, Mapping) and recovery.get("status"):
+        recovery_text = (
+            f"峰值 {_date_text(recovery.get('peak_date'))} → "
+            f"低点 {_date_text(recovery.get('trough_date'))}，"
+            f"最大回撤 {_fmt(recovery.get('max_drawdown_pct'), 1, '%')}，"
+            f"{_fmt_recovery(recovery)}"
+        )
+        items.append(("最近一年回撤", recovery_text))
     if _is_num(latest.get("bond_yield_pct")) and float(latest["bond_yield_pct"]) < 3.0:
         items.append(
             (
@@ -983,6 +1139,28 @@ def _components_block(analysis: IndexAnalysis) -> str:
     )
 
 
+def _concept_notes() -> str:
+    """生成详情页指标说明。
+
+    Returns:
+        HTML 字符串。
+    """
+    return """
+<h2>指标说明</h2>
+<div class="panel panel-body">
+  <p><b>PE 与合理 PE</b>：当前 PE 是市场价格 / 过去 12 个月盈利；合理 PE 是格雷厄姆公式
+  (8.5 + 2g) × 4.4 / Y 算出的“公平估值倍数”。当前 PE 低于合理 PE 时安全边际为正（偏低估），
+  高于合理 PE 时安全边际为负（偏高估）。它是绝对估值口径，不代表短期涨跌。</p>
+  <p><b>回撤</b>：当前点位 / 历史最高点 − 1，永远 ≤ 0。0 表示正在创新高，−20% 表示比最高点低 20%。
+  图中的回撤面积不是“一直在下跌”，而是“当前离历史高点有多远”；1Y/3Y 最大回撤是最近 252/756
+  个交易日内的最大峰谷跌幅。回撤修复表示低点之后是否重新回到起点高点，未回到则为“修复中”。</p>
+  <p><b>年化波动率</b>：日收益率标准差 × √252，衡量价格波动的剧烈程度，不是收益率。
+  例如 20% 表示按过去一年日波动折算，价格典型波动幅度约 20%；数值越高，不确定性越大。
+  它只作为风险参考，不进入估值温度。</p>
+</div>
+"""
+
+
 def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> str:
     """生成单指数详情页 HTML。
 
@@ -1010,6 +1188,19 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
             + "</ul></div>"
         )
     chart_divs = "".join(f'<div class="chart">{chart}</div>' for chart in charts)
+    if analysis.history.empty:
+        date_min = date_max = default_start = default_end = ""
+    else:
+        history_dates = pd.to_datetime(analysis.history["date"], errors="coerce").dropna()
+        date_min = history_dates.min().strftime("%Y-%m-%d")
+        date_max = history_dates.max().strftime("%Y-%m-%d")
+        default_end = date_max
+        default_start = (
+            history_dates.max()
+            - pd.DateOffset(years=settings.report.default_window_years)
+        ).strftime("%Y-%m-%d")
+        if default_start < date_min:
+            default_start = date_min
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1039,18 +1230,37 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
   <div class="cards">{_metric_cards(analysis, settings, method)}</div>
   <h2>参数与口径</h2>
   <div class="panel panel-body kv">{_params_block(analysis, settings, method)}</div>
+  {_holdings_block(analysis)}
+  {_concept_notes()}
+  <div class="toolbar range-toolbar" id="range-bar"
+       data-min="{date_min}" data-max="{date_max}"
+       data-default-start="{default_start}" data-default-end="{default_end}">
+    <label for="range-start">时间范围</label>
+    <input type="date" id="range-start" value="{default_start}" min="{date_min}" max="{date_max}">
+    <span>至</span>
+    <input type="date" id="range-end" value="{default_end}" min="{date_min}" max="{date_max}">
+    <button type="button" id="range-apply">应用</button>
+    <button type="button" id="range-reset">重置</button>
+    <span class="preset">快捷：</span>
+    <button type="button" data-range="1">1年</button>
+    <button type="button" data-range="3">3年</button>
+    <button type="button" data-range="5">5年</button>
+    <button type="button" data-range="10">10年</button>
+    <button type="button" data-range="all">全部</button>
+  </div>
   <div class="toolbar">
     <label class="switch"><input type="checkbox" id="sync-x"> 联动缩放/平移（X 轴）</label>
     <span class="note">开启后调整任意一张图的 X 轴范围，其余图会同步；默认各图独立。Y 轴因单位不同不联动。</span>
   </div>
   {chart_divs}
-  <p class="note">图表说明：虚线/阴影为过去 10 年滚动 20/50/80 分位带（每个日期取该日期前 10 年样本的分位数）；当前分位见“参数与口径”。</p>
+  <p class="note">图表说明：虚线/阴影为过去 10 年滚动 20/50/80 分位带（每个日期取该日期前 10 年样本的分位数）；当前分位见“参数与口径”。股息率历史由全收益/价格指数的 12 个月收益差推导，并做 20 日指数平滑（半衰期 20 个交易日）；它不是每日分红数据，分红季前后仍可能有台阶。</p>
   <h2>估值温度分项</h2>
   <div class="panel panel-body">{_components_block(analysis)}</div>
   <p class="note">{html.escape(index.notes)}</p>
   <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：中证指数、东方财富。生成：indexval。</footer>
 </div>
 <script>{_SYNC_JS}</script>
+<script>{_RANGE_JS}</script>
 </body>
 </html>"""
 

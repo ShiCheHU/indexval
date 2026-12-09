@@ -142,3 +142,71 @@ def fetch_cni_index_history(
     }
     payload = client.get_json(CNI_HISTORY_URL, params=params)
     return parse_cni_history(payload), payload
+
+
+CNI_CONS_URL = "https://www.cnindex.com.cn/sample-detail/detail"
+CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "weight"]
+
+
+def parse_cni_constituents(payload: Mapping[str, Any]) -> pd.DataFrame:
+    """解析国证指数当前成分与权重。
+
+    Args:
+        payload: sample-detail 接口 JSON，data.rows 为成分列表。
+
+    Returns:
+        DataFrame，列：date、stock_code、stock_name、exchange、weight。
+
+    Raises:
+        DataSourceError: 返回结构异常。
+    """
+    if not isinstance(payload, Mapping):
+        raise DataSourceError("国证成分返回不是映射")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise DataSourceError(f"国证成分没有 data: {payload.get('message')}")
+    rows = data.get("rows") or []
+    if not isinstance(rows, list):
+        raise DataSourceError("国证成分 rows 不是列表")
+    if not rows:
+        return pd.DataFrame(columns=CONS_COLUMNS)
+    frame = pd.DataFrame(
+        [
+            {
+                "date": pd.to_datetime(row.get("dateStr"), errors="coerce"),
+                "stock_code": str(row.get("seccode", "")).strip(),
+                "stock_name": str(row.get("secname", "")).strip(),
+                "exchange": "CN",
+                "weight": pd.to_numeric(row.get("weight"), errors="coerce"),
+            }
+            for row in rows
+            if isinstance(row, Mapping) and row.get("seccode")
+        ]
+    )
+    frame = frame.dropna(subset=["date", "stock_code", "weight"]).sort_values(
+        "weight", ascending=False
+    )
+    return frame.reset_index(drop=True)[CONS_COLUMNS]
+
+
+def fetch_cni_constituents(
+    client: HttpClient,
+    index_code: str,
+) -> tuple[pd.DataFrame, Mapping[str, Any]]:
+    """抓取国证指数当前成分与权重。
+
+    Args:
+        client: HTTP 客户端。
+        index_code: 国证指数代码，如 399006。
+
+    Returns:
+        (DataFrame, 原始 JSON)：DataFrame 列见 CONS_COLUMNS。
+    """
+    params = {
+        "indexcode": str(index_code),
+        "pageNum": 1,
+        "rows": 5000,
+        "dateStr": "",
+    }
+    payload = client.get_json(CNI_CONS_URL, params=params)
+    return parse_cni_constituents(payload), payload

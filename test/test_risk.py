@@ -56,3 +56,20 @@ def test_rolling_volatility_length() -> None:
     assert len(result) == len(returns)
     assert math.isnan(result.iloc[0])
     assert np.isfinite(result.iloc[-1])
+
+
+def test_window_drawdown_and_recovery() -> None:
+    from indexval.compute.risk import drawdown_recovery, max_drawdown_window
+
+    dates = pd.bdate_range("2026-01-01", periods=5)
+    prices = pd.Series([100.0, 120.0, 90.0, 100.0, 130.0], index=dates)
+    assert max_drawdown_window(prices, days=5) == pytest.approx(0.25)
+    recovery = drawdown_recovery(prices, lookback_days=5)
+    assert recovery["status"] == "已修复"
+    assert recovery["max_drawdown_pct"] == pytest.approx(25.0)
+    assert recovery["recovery_days"] == 2
+
+    unrecovered = pd.Series([100.0, 120.0, 90.0, 100.0], index=dates[:4])
+    recovery2 = drawdown_recovery(unrecovered, lookback_days=4)
+    assert recovery2["status"] == "修复中"
+    assert recovery2["recovery_days"] == 1

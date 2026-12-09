@@ -19,9 +19,11 @@
 | Nasdaq 官方 NDX 权重导出 | PASS | 101 只成分，权重合计 100.00%；含收盘价、市值、自由流通因子、行业代码；可替代 QQQ 持仓作为权重来源 |
 | 恒生指数公司页面 | PASS | 页面可访问；`valueHistoryPub` 可取得 HSTECH 价格（02083.00）与全收益（12083.00）约 5 年日频点位；不含成交量，成交量用 513180 代理 |
 | 蛋卷指数估值 | PASS | 当前 PE/PB/ROE/股息率；PE/PB/ROE 周频历史多可回溯到 2016-12 |
-| 国证指数（创业板） | PASS | 399006 日频行情、399606（创业板R 全收益）可用；含 volume/amount |
+| 国证指数（创业板） | PASS | 399006 日频行情、399606（创业板R 全收益）可用；含 volume/amount；sample-detail 可取得前十大权重 |
 | Nasdaq 官方行情 | PASS | NDX 日频、SPY ETF 日频可用；SPX 指数不在该免费接口；NDX 指数本身无成交量，用 QQQ ETF 代理 |
 | 东方财富 K 线（成交量代理） | PASS | 513180（华夏恒生科技ETF）日频 volume/amount 可用，作为 HSTECH 成交量代理 |
+| SPY 持仓 Excel | PASS | SSGA 官网 holdings-daily-us-en-spy.xlsx，约 505 只、权重合计约 99.9% |
+| HSI factsheet PDF | PASS | 恒生科技 factsheet 可解析 30 只成份股权重（合计 99.99%） |
 | 中证 000688/000906/931069 | PASS | 科创50、中证800、中金优选300 的 index-perf 与 indicator 均可用 |
 
 ## ROE 口径差异（美股/港股）

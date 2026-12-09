@@ -208,12 +208,20 @@ def upsert_index_daily(
     _register(conn, "_index_daily_df", data)
     conn.execute(
         """
-        INSERT OR REPLACE INTO index_daily
+        INSERT INTO index_daily AS t
             (index_id, date, close, pe_ttm, volume, turnover, cons_number,
              source, fetched_at)
         SELECT index_id, date, close, pe_ttm, volume, turnover, cons_number,
                source, fetched_at
         FROM _index_daily_df
+        ON CONFLICT (index_id, date) DO UPDATE SET
+            close = COALESCE(excluded.close, t.close),
+            pe_ttm = COALESCE(excluded.pe_ttm, t.pe_ttm),
+            volume = COALESCE(excluded.volume, t.volume),
+            turnover = COALESCE(excluded.turnover, t.turnover),
+            cons_number = COALESCE(excluded.cons_number, t.cons_number),
+            source = excluded.source,
+            fetched_at = excluded.fetched_at
         """
     )
     return len(data)
@@ -467,6 +475,37 @@ def load_index_fundamentals(
     frame = conn.execute(sql, params).df()
     if not frame.empty:
         frame["date"] = pd.to_datetime(frame["date"])
+    return frame
+
+
+def load_weights(
+    conn: duckdb.DuckDBPyConnection,
+    index_id: str,
+) -> pd.DataFrame:
+    """读取某个指数最新时点的成分权重。
+
+    Args:
+        conn: DuckDB 连接。
+        index_id: 指数 id。
+
+    Returns:
+        DataFrame，列：stock_code、stock_name、exchange、weight、as_of、source；
+        没有数据时返回空表。
+    """
+    frame = conn.execute(
+        """
+        SELECT stock_code, stock_name, exchange, weight, as_of, source
+        FROM index_weights
+        WHERE index_id = ?
+          AND as_of = (
+              SELECT max(as_of) FROM index_weights WHERE index_id = ?
+          )
+        ORDER BY weight DESC NULLS LAST
+        """,
+        [str(index_id), str(index_id)],
+    ).df()
+    if not frame.empty:
+        frame["as_of"] = pd.to_datetime(frame["as_of"])
     return frame
 
 

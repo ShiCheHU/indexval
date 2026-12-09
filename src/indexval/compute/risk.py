@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -255,3 +257,85 @@ def rolling_volatility(
     series = pd.to_numeric(returns, errors="coerce")
     result = series.rolling(window=window, min_periods=max(2, window // 2)).std(ddof=1)
     return (result * np.sqrt(periods_per_year) * 100.0).rename("rolling_volatility")
+
+
+def max_drawdown_window(prices: pd.Series, days: int = 252) -> float:
+    """计算最近 N 个交易日内的最大回撤。
+
+    Args:
+        prices: 价格序列。
+        days: 回看交易日数，默认 252（约 1 年）。
+
+    Returns:
+        最大回撤（正数）；样本不足时返回 nan。
+    """
+    series = _clean_prices(prices).tail(int(days))
+    if len(series) < 2:
+        return float("nan")
+    return max_drawdown(series)
+
+
+def drawdown_recovery(
+    prices: pd.Series,
+    lookback_days: int = 252,
+) -> dict[str, Any]:
+    """分析最近一段窗口内最大回撤的修复情况。
+
+    Args:
+        prices: 价格序列。
+        lookback_days: 回看交易日数，默认 252。
+
+    Returns:
+        字典：
+        - max_drawdown_pct：窗口内最大回撤（百分数）；
+        - peak_date / trough_date：回撤起点/低点；
+        - recovery_date：收复起点净值的日期；未修复为 None；
+        - recovery_days：低点到修复（或至今）的交易日数；
+        - status：已修复 / 修复中 / 无回撤。
+    """
+    series = _clean_prices(prices).tail(int(lookback_days))
+    if len(series) < 2:
+        return {
+            "max_drawdown_pct": float("nan"),
+            "peak_date": None,
+            "trough_date": None,
+            "recovery_date": None,
+            "recovery_days": None,
+            "status": "数据不足",
+        }
+
+    drawdown = series / series.cummax() - 1.0
+    trough_date = drawdown.idxmin()
+    trough_value = float(drawdown.min())
+    if trough_value >= 0:
+        return {
+            "max_drawdown_pct": 0.0,
+            "peak_date": series.index[-1],
+            "trough_date": series.index[-1],
+            "recovery_date": series.index[-1],
+            "recovery_days": 0,
+            "status": "无回撤",
+        }
+
+    peak_slice = series.loc[:trough_date]
+    peak_value = float(peak_slice.max())
+    peak_date = peak_slice.idxmax()
+    after_trough = series.loc[trough_date:].iloc[1:]
+    recovered = after_trough[after_trough >= peak_value]
+    if not recovered.empty:
+        recovery_date = recovered.index[0]
+        recovery_days = int(len(after_trough.loc[:recovery_date]))
+        status = "已修复"
+    else:
+        recovery_date = None
+        recovery_days = int(len(after_trough))
+        status = "修复中"
+
+    return {
+        "max_drawdown_pct": float(-trough_value * 100.0),
+        "peak_date": peak_date,
+        "trough_date": trough_date,
+        "recovery_date": recovery_date,
+        "recovery_days": recovery_days,
+        "status": status,
+    }

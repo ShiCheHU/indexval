@@ -9,6 +9,7 @@ pyarrow>=14.0
 plotly>=5.20
 openpyxl>=3.1
 xlrd>=2.0
+pdfplumber>=0.11
 
 # 开发/测试
 pytest>=8.0
