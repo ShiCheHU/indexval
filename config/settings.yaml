@@ -87,6 +87,15 @@ score:
     - {upper: 80, label: "偏高"}
     - {upper: 100, label: "高估"}
 
+sentiment:
+  # 市场温度：近 N 日平均成交额/成交量，在其自身历史中的分位（1–100）。
+  # 恐慌度：近 N 日中“下跌日成交额 / 总成交额”的占比（1–100，50 为中性）。
+  window_days: 30
+  # 市场温度的分位回看年数。
+  baseline_years: 3
+  # 至少需要多少个有效交易日，否则显示“—”。
+  min_observations: 120
+
 report:
   title: 指数估值观察
   default_window_years: 10

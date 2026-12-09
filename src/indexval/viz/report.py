@@ -63,6 +63,9 @@ METHOD_LABELS = {
 # 详情页图表顺序；与 build_report 中的 div_id 一一对应，联动缩放依赖这些 id。
 CHART_IDS = ["chart-pe", "chart-erp", "chart-dy", "chart-graham", "chart-risk"]
 
+# 汇总表按类型排序；同类型内保持配置文件/输入顺序（Python sorted 是稳定排序）。
+CATEGORY_ORDER = {"大盘": 0, "红利": 1, "科技": 2}
+
 _CSS = """
 :root {
   --bg: #f6f7f9;
@@ -110,8 +113,7 @@ table.summary tbody tr { background: var(--panel); cursor: pointer; transition: 
 table.summary tbody tr:hover { background: #f8fafc; }
 table.summary tbody tr:hover td:first-child { background: #f8fafc; }
 table.summary td.name { font-weight: 600; }
-.badge { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border-radius: 9px; color: #fff; font-size: 11px; font-weight: 700; margin-right: 9px; vertical-align: middle; letter-spacing: .2px; flex-shrink: 0; }
-table.summary td.name .badge { height: 28px; font-size: 10px; }
+td.conclusion .sub { display: block; font-size: 10px; color: var(--muted); font-weight: 400; margin-top: 2px; }
 tr.tone-good td.conclusion { color: var(--good); font-weight: 700; }
 tr.tone-mild td.conclusion { color: var(--mild-good); font-weight: 700; }
 tr.tone-neutral td.conclusion { color: var(--neutral); font-weight: 700; }
@@ -124,7 +126,6 @@ td.tone-neutral { color: var(--neutral); font-weight: 700; }
 td.tone-warn { color: var(--warn); font-weight: 700; }
 td.tone-bad { color: var(--bad); font-weight: 700; }
 td.tone-na { color: var(--na); }
-.warn-icon { color: var(--warn); margin-left: 6px; cursor: help; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 .back { display: inline-block; color: #175cd3; text-decoration: none; margin-bottom: 10px; font-size: 13px; }
 .back:hover { text-decoration: underline; }
@@ -351,22 +352,6 @@ def _warnings_block(analyses: Sequence[IndexAnalysis]) -> str:
     )
 
 
-def _badge(index_color: str, label: str) -> str:
-    """生成指数图标角标。
-
-    Args:
-        index_color: 背景色。
-        label: 角标文字。
-
-    Returns:
-        HTML span。
-    """
-    return (
-        f'<span class="badge" style="background:{html.escape(index_color)}">'
-        f"{html.escape(label)}</span>"
-    )
-
-
 def _summary_row(
     analysis: IndexAnalysis,
     settings: Settings,
@@ -385,22 +370,28 @@ def _summary_row(
     latest = analysis.latest
     conclusion = conclusion_for(method, latest, settings)
     tone = _tone(conclusion)
-    temp_label = band_for_value(latest.get("temperature"), settings.score.bands, fallback="")
-    temp_tone = _tone(temp_label) if temp_label else "na"
-    note_title = "；".join(analysis.warnings)
-    warn_icon = (
-        f'<span class="warn-icon" title="{html.escape(note_title)}">⚠</span>'
-        if analysis.warnings
-        else ""
+    pe_pctl = latest.get("pe_pctl_10y")
+    pe_conclusion = (
+        band_for_value(
+            100.0 - float(pe_pctl),
+            settings.report.cheap_percentile_conclusion_bands,
+        )
+        if _is_num(pe_pctl)
+        else None
     )
+    alt_html = ""
+    title_text = f"结论：{conclusion}"
+    if pe_conclusion and pe_conclusion != conclusion:
+        alt_html = f'<span class="sub">PE分位：{html.escape(pe_conclusion)}</span>'
+        title_text += f"；PE分位：{pe_conclusion}"
     return f"""
 <tr class="tone-{tone}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
-  <td class="name" data-sort="{html.escape(analysis.index.name)}">{_badge(analysis.index.color, analysis.index.badge)}{html.escape(analysis.index.name)}{warn_icon}</td>
-  <td class="conclusion" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}</td>
+  <td class="name" data-sort="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
+  <td class="conclusion" title="{html.escape(title_text)}" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}{alt_html}</td>
   <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
   <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
   <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
-  <td class="temperature tone-{temp_tone}" {_sort_attr(latest.get('temperature'))}>{_fmt(latest.get('temperature'), 0)}</td>
+  <td class="temperature" {_sort_attr(latest.get('market_heat'))}>{_fmt(latest.get('market_heat'), 0)}</td>
   <td {_sort_attr(latest.get('panic_score'))}>{_fmt(latest.get('panic_score'), 0)}</td>
 </tr>"""
 
@@ -455,8 +446,8 @@ def _summary_html(
         ("股息率", "num"),
         ("市盈率", "num"),
         ("市净率", "num"),
-        ("温度", "num"),
-        ("市场恐慌度", "num"),
+        ("市场温度", "num"),
+        ("恐慌度", "num"),
     ]
     header_html = "".join(
         f'<th data-type="{kind}">{html.escape(label)}</th>' for label, kind in headers
@@ -489,7 +480,7 @@ def _summary_html(
       <tbody>{rows}</tbody>
     </table>
   </div>
-  <p class="note">表格只保留结论、股息率、市盈率、市净率、温度与市场恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。温度 0–100 越高越贵；恐慌度 1–100 越高表示短期价格压力越大，二者不是同一个指标。</p>
+  <p class="note">表格只保留结论、股息率、市盈率、市净率、市场温度与恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。结论下方小字是 PE 分位口径（与主结论不同时才显示）。市场温度 1–100 越高表示近期成交越活跃；恐慌度 1–100 越高表示下跌日成交占比越大；估值温度在详情页单独展示。</p>
   <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
 </div>
 <script>{_SORT_JS}</script>
@@ -513,11 +504,21 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
     composite_conclusion = conclusion_for("composite", latest, settings)
     erp_suffix = " pp" if settings.valuation.erp_mode == "difference" else "×"
     pb_sub = "蛋卷周频（向后取值）" if latest.get("pb") is not None else "暂无数据"
-    roe_sub = "蛋卷周频（向后取值）" if latest.get("roe_pct") is not None else "暂无数据"
+    if latest.get("roe_pct") is None:
+        roe_sub = "暂无数据"
+    elif analysis.index.market in {"US", "HK"}:
+        roe_sub = "蛋卷 PB/PE 推导，口径可能与官方不同"
+    else:
+        roe_sub = "蛋卷周频（向后取值）"
     dy_sub = "官方/蛋卷当前值" if latest.get("dy_pct") is not None else "暂无数据"
     panic_sub = (
-        "1–100，越高越恐慌（波动/回撤/动量/距高点）"
+        "1–100，下跌日成交额占比"
         if latest.get("panic_score") is not None
+        else "历史不足"
+    )
+    heat_sub = (
+        f"1–100，{latest.get('sentiment_basis') or '成交'}活跃度分位"
+        if latest.get("market_heat") is not None
         else "历史不足"
     )
     cards = [
@@ -531,7 +532,8 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("ERP", _fmt(latest.get("erp"), 2, erp_suffix), "盈利收益率 − 10Y国债"),
         ("格雷厄姆边际", _fmt(latest.get("graham_margin_pct"), 1, "%"), "合理PE / 当前PE − 1"),
         ("估值温度", _fmt(latest.get("temperature"), 0), "0–100，越高越贵"),
-        ("市场恐慌度", _fmt(latest.get("panic_score"), 0), panic_sub),
+        ("市场温度", _fmt(latest.get("market_heat"), 0), heat_sub),
+        ("恐慌度", _fmt(latest.get("panic_score"), 0), panic_sub),
         ("结论", html.escape(conclusion), METHOD_LABELS.get(method, method)),
         ("综合结论", html.escape(composite_conclusion), "综合温度分档"),
         ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化"),
@@ -909,21 +911,25 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("数据日期", _date_text(latest.get("date"))),
         ("官方估值日期", _date_text(latest.get("official_date"))),
     ]
+    heat_parts = latest.get("market_heat_components") or {}
+    if heat_parts:
+        items.append(
+            (
+                "市场温度分项",
+                f"近 {int(heat_parts.get('window_days', settings.sentiment.window_days))} 日"
+                f"{latest.get('sentiment_basis') or '成交'}均值 "
+                f"{_fmt(heat_parts.get('activity_mean'), 0)}；"
+                f"历史分位 {_fmt(heat_parts.get('percentile'), 0, '%')}",
+            )
+        )
     panic_parts = latest.get("panic_components") or {}
     if panic_parts:
-        labels = {
-            "volatility": "波动",
-            "drawdown": "回撤",
-            "momentum": "动量",
-            "distance_from_high": "距高点",
-        }
         items.append(
             (
                 "恐慌度分项",
-                " / ".join(
-                    f"{labels.get(key, key)} {_fmt(value, 0)}"
-                    for key, value in panic_parts.items()
-                ),
+                f"上涨日成交 {_fmt(panic_parts.get('up_activity'), 0)}；"
+                f"下跌日成交 {_fmt(panic_parts.get('down_activity'), 0)}；"
+                f"下跌占比 {_fmt(panic_parts.get('sell_share'), 1, '%')}",
             )
         )
     if _is_num(latest.get("bond_yield_pct")) and float(latest["bond_yield_pct"]) < 3.0:
@@ -1017,7 +1023,7 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
 <div class="wrap">
   <a class="back" href="index.html">← 返回汇总</a>
   <header class="page">
-    <h1>{_badge(index.color, index.badge)}{html.escape(index.name)}
+    <h1>{html.escape(index.name)}
       <span class="tag">{html.escape(index.index_code)}</span>
       <span class="tag">{html.escape(index.market)}</span></h1>
     <div class="meta">
@@ -1049,6 +1055,24 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
 </html>"""
 
 
+def _sort_analyses(analyses: Sequence[IndexAnalysis]) -> list[IndexAnalysis]:
+    """按指数类型排序：大盘、红利、科技；同类型保持输入顺序。
+
+    Args:
+        analyses: 分析结果列表。
+
+    Returns:
+        排序后的列表。
+    """
+    return sorted(
+        analyses,
+        key=lambda item: (
+            CATEGORY_ORDER.get(item.index.category, 99),
+            item.index.sort_order,
+        ),
+    )
+
+
 def build_report(
     analyses: Sequence[IndexAnalysis],
     settings: Settings,
@@ -1074,6 +1098,7 @@ def build_report(
         raise ValueError(f"不支持的结论方法: {chosen_method!r}")
     target = Path(output_dir) if output_dir else settings.project.reports_dir
     target.mkdir(parents=True, exist_ok=True)
+    analyses = _sort_analyses(analyses)
 
     summary_path = target / "index.html"
     summary_path.write_text(_summary_html(analyses, settings, chosen_method), encoding="utf-8")

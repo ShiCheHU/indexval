@@ -5,7 +5,7 @@
     表结构使用主键 + INSERT OR REPLACE 实现幂等更新。
 
 表：
-    index_daily            指数日频收盘、PE-TTM、样本数量
+    index_daily            指数日频收盘、PE-TTM、成交量/成交额、样本数量
     rates_daily            中/美 10Y 国债收益率
     index_latest_valuation 最新指数估值（PE1/PE2、股息率1/2）
     index_fundamentals     周频 PE/PB/ROE（蛋卷等补充源）
@@ -28,7 +28,17 @@ from typing import Any
 import duckdb
 import pandas as pd
 
-DAILY_COLUMNS = ["index_id", "date", "close", "pe_ttm", "cons_number", "source", "fetched_at"]
+DAILY_COLUMNS = [
+    "index_id",
+    "date",
+    "close",
+    "pe_ttm",
+    "volume",
+    "turnover",
+    "cons_number",
+    "source",
+    "fetched_at",
+]
 RATE_COLUMNS = ["date", "cn_10y", "us_10y", "source", "fetched_at"]
 LATEST_COLUMNS = ["index_id", "date", "pe1", "pe2", "dy1", "dy2", "source", "fetched_at"]
 FUNDAMENTAL_COLUMNS = [
@@ -57,6 +67,8 @@ CREATE TABLE IF NOT EXISTS index_daily (
     date DATE NOT NULL,
     close DOUBLE,
     pe_ttm DOUBLE,
+    volume DOUBLE,
+    turnover DOUBLE,
     cons_number DOUBLE,
     source VARCHAR,
     fetched_at TIMESTAMP,
@@ -140,6 +152,9 @@ def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
         None
     """
     conn.execute(SCHEMA_SQL)
+    # 兼容旧数据库：已有表补列（DuckDB 支持 IF NOT EXISTS）
+    conn.execute("ALTER TABLE index_daily ADD COLUMN IF NOT EXISTS volume DOUBLE")
+    conn.execute("ALTER TABLE index_daily ADD COLUMN IF NOT EXISTS turnover DOUBLE")
 
 
 def _register(conn: duckdb.DuckDBPyConnection, name: str, frame: pd.DataFrame) -> None:
@@ -168,7 +183,7 @@ def upsert_index_daily(
     Args:
         conn: DuckDB 连接。
         index_id: 指数 id（配置中的 id，如 csi300）。
-        frame: 至少包含 date、close 列；可选 pe_ttm、cons_number。
+        frame: 至少包含 date、close 列；可选 pe_ttm、volume、turnover、cons_number。
         source: 数据源名称。
         fetched_at: 抓取时间；默认当前时间。
 
@@ -183,6 +198,8 @@ def upsert_index_daily(
             "date": pd.to_datetime(frame["date"]).dt.date,
             "close": pd.to_numeric(frame.get("close"), errors="coerce"),
             "pe_ttm": pd.to_numeric(frame.get("pe_ttm"), errors="coerce"),
+            "volume": pd.to_numeric(frame.get("volume"), errors="coerce"),
+            "turnover": pd.to_numeric(frame.get("turnover"), errors="coerce"),
             "cons_number": pd.to_numeric(frame.get("cons_number"), errors="coerce"),
             "source": source,
             "fetched_at": fetched_at or datetime.now(),
@@ -192,7 +209,10 @@ def upsert_index_daily(
     conn.execute(
         """
         INSERT OR REPLACE INTO index_daily
-        SELECT index_id, date, close, pe_ttm, cons_number, source, fetched_at
+            (index_id, date, close, pe_ttm, volume, turnover, cons_number,
+             source, fetched_at)
+        SELECT index_id, date, close, pe_ttm, volume, turnover, cons_number,
+               source, fetched_at
         FROM _index_daily_df
         """
     )
@@ -497,9 +517,12 @@ def load_index_daily(
         end: 可选结束日期。
 
     Returns:
-        DataFrame，列：date、close、pe_ttm、cons_number。
+        DataFrame，列：date、close、pe_ttm、volume、turnover、cons_number。
     """
-    sql = "SELECT date, close, pe_ttm, cons_number FROM index_daily WHERE index_id = ?"
+    sql = (
+        "SELECT date, close, pe_ttm, volume, turnover, cons_number "
+        "FROM index_daily WHERE index_id = ?"
+    )
     params: list[Any] = [str(index_id)]
     if start:
         sql += " AND date >= ?"

@@ -17,11 +17,14 @@ def _synthetic_daily(start: str, end: str) -> pd.DataFrame:
     n = len(dates)
     close = 3000.0 * np.exp(np.linspace(0.0, 0.55, n))
     pe = 13.0 + 2.0 * np.sin(np.linspace(0.0, 40.0, n))
+    volume = 1e8 * (1.0 + 0.2 * np.sin(np.linspace(0.0, 25.0, n)))
     return pd.DataFrame(
         {
             "date": dates,
             "close": close,
             "pe_ttm": pe,
+            "volume": volume,
+            "turnover": volume * close,
             "cons_number": 300,
         }
     )
@@ -60,9 +63,13 @@ def test_analyze_index_csi300(settings, indices) -> None:
     assert 0 <= latest["pe_pctl_10y"] <= 100
     assert 0 <= latest["temperature"] <= 100
     assert latest["dy_pct"] == pytest.approx(3.2)
+    assert latest["market_heat"] is not None
+    assert 1 <= latest["market_heat"] <= 100
+    assert latest["market_heat_components"]
     assert latest["panic_score"] is not None
     assert 1 <= latest["panic_score"] <= 100
     assert latest["panic_components"]
+    assert latest["sentiment_basis"] in {"成交额", "成交量"}
     assert latest["conclusion"] in {"低估", "显著低估", "偏低", "合理", "偏高", "高估", "数据不足"}
     assert set(analysis.components).issubset(
         {"pe_percentile", "erp_percentile", "graham_margin_percentile"}

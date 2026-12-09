@@ -79,3 +79,23 @@ def test_danjuan_latest_keeps_official_values() -> None:
     assert row["pe1"] == pytest.approx(13.98)
     assert row["pe2"] == pytest.approx(15.34)
     assert row["dy1"] == pytest.approx(2.95)
+
+
+def test_index_daily_volume_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_daily.duckdb")
+    db.init_schema(conn)
+    frame = pd.DataFrame(
+        {
+            "date": [pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-02")],
+            "close": [4000.0, 4010.0],
+            "pe_ttm": [13.0, 13.1],
+            "volume": [1.0e8, 1.2e8],
+            "turnover": [5.0e9, 6.0e9],
+            "cons_number": [300, 300],
+        }
+    )
+    assert db.upsert_index_daily(conn, "csi300", frame) == 2
+    loaded = db.load_index_daily(conn, "csi300")
+    assert loaded["volume"].tolist() == pytest.approx([1.0e8, 1.2e8])
+    assert loaded["turnover"].tolist() == pytest.approx([5.0e9, 6.0e9])
+    conn.close()

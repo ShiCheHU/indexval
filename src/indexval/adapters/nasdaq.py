@@ -27,7 +27,7 @@ import pandas as pd
 from indexval.adapters.base import DataSourceError, HttpClient
 
 NASDAQ_HISTORY_URL = "https://api.nasdaq.com/api/quote/{symbol}/historical"
-HISTORY_COLUMNS = ["date", "close"]
+HISTORY_COLUMNS = ["date", "close", "volume"]
 
 
 def _format_date(value: str | date | datetime) -> str:
@@ -54,7 +54,7 @@ def parse_nasdaq_history(payload: Mapping[str, Any]) -> pd.DataFrame:
         payload: 接口返回 JSON，data.tradesTable.rows 为行列表。
 
     Returns:
-        DataFrame，列：date、close。
+        DataFrame，列：date、close、volume。
 
     Raises:
         DataSourceError: 返回结构异常。
@@ -77,6 +77,9 @@ def parse_nasdaq_history(payload: Mapping[str, Any]) -> pd.DataFrame:
                 "date": pd.to_datetime(row.get("date"), format="%m/%d/%Y", errors="coerce"),
                 "close": pd.to_numeric(
                     str(row.get("close", "")).replace(",", ""), errors="coerce"
+                ),
+                "volume": pd.to_numeric(
+                    str(row.get("volume", "")).replace(",", ""), errors="coerce"
                 ),
             }
             for row in rows

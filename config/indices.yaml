@@ -15,6 +15,8 @@ indices:
   - id: csi300
     badge: "300"
     name: 沪深300
+    category: "大盘"
+    sort_order: 10
     index_code: "000300"
     total_return_code: "H00300"
     danjuan_code: "SH000300"
@@ -33,6 +35,8 @@ indices:
   - id: csi_a50
     badge: "A50"
     name: 中证A50
+    category: "大盘"
+    sort_order: 30
     index_code: "930050"
     total_return_code: "930050CNY010"
     market: CN
@@ -50,6 +54,8 @@ indices:
   - id: csi500
     badge: "500"
     name: 中证500
+    category: "大盘"
+    sort_order: 20
     index_code: "000905"
     total_return_code: "H00905"
     danjuan_code: "SH000905"
@@ -68,6 +74,8 @@ indices:
   - id: star50
     badge: "科创50"
     name: 科创50
+    category: "科技"
+    sort_order: 210
     index_code: "000688"
     total_return_code: "000688CNY01"
     danjuan_code: "SH000688"
@@ -86,6 +94,8 @@ indices:
   - id: chinext
     badge: "创业板"
     name: 创业板指
+    category: "科技"
+    sort_order: 220
     index_code: "399006"
     total_return_code: "399606"
     danjuan_code: "SZ399006"
@@ -106,6 +116,8 @@ indices:
   - id: csi300_dlv
     badge: "300低波"
     name: 沪深300红利低波
+    category: "红利"
+    sort_order: 110
     index_code: "930740"
     total_return_code: "H20740"
     danjuan_code: "CSI930740"
@@ -124,6 +136,8 @@ indices:
   - id: csi_dlv
     badge: "红利低波"
     name: 中证红利低波
+    category: "红利"
+    sort_order: 120
     index_code: "H30269"
     total_return_code: "H20269"
     danjuan_code: "CSIH30269"
@@ -142,6 +156,8 @@ indices:
   - id: csi800
     badge: "800"
     name: 中证800
+    category: "大盘"
+    sort_order: 40
     index_code: "000906"
     total_return_code: "H00906"
     market: CN
@@ -159,6 +175,8 @@ indices:
   - id: cicc300
     badge: "中金300"
     name: 中金优选300
+    category: "大盘"
+    sort_order: 50
     index_code: "931069"
     total_return_code: "H21069"
     market: CN
@@ -176,6 +194,8 @@ indices:
   - id: sp500
     badge: "S&P"
     name: 标普500
+    category: "大盘"
+    sort_order: 70
     index_code: "SP500"
     danjuan_code: "SP500"
     market: US
@@ -196,6 +216,8 @@ indices:
   - id: ndx100
     badge: "NDX"
     name: 纳斯达克100
+    category: "大盘"
+    sort_order: 60
     index_code: "NDX"
     danjuan_code: "NDX"
     market: US
@@ -204,6 +226,9 @@ indices:
     price_provider: nasdaq
     price_code: "NDX"
     price_asset_class: "index"
+    volume_provider: nasdaq
+    volume_code: "QQQ"
+    volume_asset_class: "etf"
     benchmark_rate: us_10y
     start_date: "2016-01-01"
     enabled: true
@@ -216,6 +241,8 @@ indices:
   - id: hstech
     badge: "HST"
     name: 恒生科技
+    category: "科技"
+    sort_order: 230
     index_code: "HSTECH"
     total_return_code: "12083.00"
     danjuan_code: "HKHSTECH"
@@ -224,6 +251,8 @@ indices:
     provider: danjuan
     price_provider: hsi
     price_code: "02083.00"
+    volume_provider: eastmoney
+    volume_code: "1.513180"
     benchmark_rate: us_10y
     start_date: "2020-07-27"
     enabled: true
@@ -231,4 +260,4 @@ indices:
     funds:
       etf: "513180"       # 华夏恒生科技ETF(QDII)
       otf: "013402"       # 华夏恒生科技ETF联接A（另有 013403 C 类）
-    notes: "估值用蛋卷 HKHSTECH 周频 PE/PB/ROE；价格用 HSI valueHistoryPub（约 5 年）；12083.00 为 HSTECH 全收益，用于推导历史股息率；2026-12-07 成分由 30 扩至 50"
+    notes: "估值用蛋卷 HKHSTECH 周频 PE/PB/ROE；价格用 HSI valueHistoryPub（约 5 年）；12083.00 为 HSTECH 全收益，用于推导历史股息率；成交量用华夏恒生科技ETF 513180 代理；2026-12-07 成分由 30 扩至 50"

@@ -7,6 +7,7 @@ from io import BytesIO
 import pandas as pd
 import pytest
 
+from indexval.adapters.eastmoney import parse_eastmoney_history
 from indexval.adapters.csindex import (
     parse_index_perf,
     parse_indicator,
@@ -20,21 +21,31 @@ def test_parse_index_perf() -> None:
     payload = {
         "success": True,
         "data": [
-            {"tradeDate": "20260105", "close": 4000.0, "peg": 13.5, "consNumber": 300},
-            {"tradeDate": "20260106", "close": 4010.0, "peg": None, "consNumber": 300},
+            {
+                "tradeDate": "20260105", "close": 4000.0, "peg": 13.5,
+                "tradingVol": 1000.0, "tradingValue": 200.0, "consNumber": 300,
+            },
+            {
+                "tradeDate": "20260106", "close": 4010.0, "peg": None,
+                "tradingVol": 1100.0, "tradingValue": 210.0, "consNumber": 300,
+            },
         ],
     }
     frame = parse_index_perf(payload)
     assert frame["date"].tolist() == [pd.Timestamp("2026-01-05"), pd.Timestamp("2026-01-06")]
     assert frame["close"].tolist() == pytest.approx([4000.0, 4010.0])
     assert frame["pe_ttm"].iloc[0] == pytest.approx(13.5)
+    assert frame["volume"].iloc[0] == pytest.approx(1000.0)
+    assert frame["turnover"].iloc[0] == pytest.approx(200.0)
     assert pd.isna(frame["pe_ttm"].iloc[1])
 
 
 def test_parse_index_perf_empty() -> None:
     frame = parse_index_perf({"success": True, "data": []})
     assert frame.empty
-    assert list(frame.columns) == ["date", "close", "pe_ttm", "cons_number"]
+    assert list(frame.columns) == [
+        "date", "close", "pe_ttm", "volume", "turnover", "cons_number"
+    ]
 
 
 def test_parse_indicator() -> None:
@@ -196,10 +207,13 @@ def test_parse_cni_history() -> None:
 
     payload = {
         "data": {
-            "item": ["timestamp", "current", "high", "open", "low", "close"],
+            "item": [
+                "timestamp", "current", "high", "open", "low", "close",
+                "chg", "percent", "amount", "volume",
+            ],
             "data": [
-                ["2026-12-01", 2470, 2528, 2494, 2459, 2469.09],
-                ["2026-11-30", 2542, 2556, 2442, 2392, 2542.18],
+                ["2026-12-01", 2470, 2528, 2494, 2459, 2469.09, 0, "0%", 300.0, 1000.0],
+                ["2026-11-30", 2542, 2556, 2442, 2392, 2542.18, 0, "0%", 310.0, 1100.0],
             ],
         }
     }
@@ -209,6 +223,8 @@ def test_parse_cni_history() -> None:
         pd.Timestamp("2026-12-01"),
     ]
     assert frame["close"].tolist() == pytest.approx([2542.18, 2469.09])
+    assert frame["volume"].tolist() == pytest.approx([1100.0, 1000.0])
+    assert frame["turnover"].tolist() == pytest.approx([310.0, 300.0])
 
 
 def test_parse_nasdaq_history() -> None:
@@ -218,8 +234,8 @@ def test_parse_nasdaq_history() -> None:
         "data": {
             "tradesTable": {
                 "rows": [
-                    {"date": "12/01/2026", "close": "27,523.77"},
-                    {"date": "11/30/2026", "close": "27,065.43"},
+                    {"date": "12/01/2026", "close": "27,523.77", "volume": "1,000"},
+                    {"date": "11/30/2026", "close": "27,065.43", "volume": "2,000"},
                 ]
             }
         }
@@ -230,6 +246,7 @@ def test_parse_nasdaq_history() -> None:
         pd.Timestamp("2026-12-01"),
     ]
     assert frame["close"].iloc[-1] == pytest.approx(27523.77)
+    assert frame["volume"].tolist() == pytest.approx([2000.0, 1000.0])
 
 
 def test_parse_hsi_history() -> None:
@@ -251,3 +268,19 @@ def test_parse_hsi_history() -> None:
         pd.Timestamp("2026-12-02"),
     ]
     assert frame["close"].iloc[-1] == pytest.approx(3540.35)
+
+
+def test_parse_eastmoney_history() -> None:
+    payload = {
+        "data": {
+            "klines": [
+                "2026-12-08,0.430,0.435,0.440,0.428,1000000,4350000.0,2.3,1.2,0.005,1.1",
+                "2026-12-09,0.435,0.437,0.441,0.435,2000000,8740000.0,1.4,-1.1,-0.005,2.2",
+            ]
+        }
+    }
+    frame = parse_eastmoney_history(payload)
+    assert frame["date"].tolist() == [pd.Timestamp("2026-12-08"), pd.Timestamp("2026-12-09")]
+    assert frame["close"].tolist() == pytest.approx([0.435, 0.437])
+    assert frame["volume"].tolist() == pytest.approx([1000000.0, 2000000.0])
+    assert frame["turnover"].tolist() == pytest.approx([4350000.0, 8740000.0])

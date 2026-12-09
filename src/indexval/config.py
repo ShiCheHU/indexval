@@ -207,6 +207,15 @@ class ScoreSettings:
 
 
 @dataclass(frozen=True)
+class SentimentSettings:
+    """市场温度/恐慌度设置。"""
+
+    window_days: int = 30
+    baseline_years: float = 3.0
+    min_observations: int = 120
+
+
+@dataclass(frozen=True)
 class ReportSettings:
     """HTML 报告设置。"""
 
@@ -228,6 +237,7 @@ class Settings:
     graham: GrahamSettings
     industry: IndustrySettings
     score: ScoreSettings
+    sentiment: SentimentSettings
     report: ReportSettings
     schedule: Mapping[str, Any] = field(default_factory=dict)
 
@@ -262,6 +272,11 @@ class IndexConfig:
     price_provider: str | None = None
     price_code: str | None = None
     price_asset_class: str = "index"
+    volume_provider: str | None = None
+    volume_code: str | None = None
+    volume_asset_class: str = "index"
+    category: str = "其他"
+    sort_order: int = 1000
 
     @property
     def badge(self) -> str:
@@ -430,6 +445,22 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         ]), "score.bands"),
     )
 
+    sentiment_raw = _section(data, "sentiment")
+    window_days = int(sentiment_raw.get("window_days", 30))
+    baseline_years = float(sentiment_raw.get("baseline_years", 3.0))
+    min_observations = int(sentiment_raw.get("min_observations", 120))
+    if window_days < 2:
+        raise ConfigError("sentiment.window_days 必须 >= 2")
+    if baseline_years <= 0:
+        raise ConfigError("sentiment.baseline_years 必须 > 0")
+    if min_observations < window_days:
+        raise ConfigError("sentiment.min_observations 必须 >= window_days")
+    sentiment = SentimentSettings(
+        window_days=window_days,
+        baseline_years=baseline_years,
+        min_observations=min_observations,
+    )
+
     report_raw = _section(data, "report")
     conclusion_raw = _section(report_raw, "conclusion_bands")
     graham_bands = _parse_bands(
@@ -469,6 +500,7 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         graham=graham,
         industry=industry,
         score=score,
+        sentiment=sentiment,
         report=report,
         schedule=schedule,
     )
@@ -524,6 +556,9 @@ def load_indices(path: str | Path | None = None, project_root: str | Path | None
             raise ConfigError(f"provider=danjuan 时必须提供 danjuan_code 或 index_code（{idx_id}）")
         if provider == "danjuan" and price_provider is None:
             raise ConfigError(f"provider=danjuan 时必须提供 price_provider（{idx_id}）")
+        volume_provider = str(item["volume_provider"]) if item.get("volume_provider") else None
+        if volume_provider is not None and volume_provider not in ALLOWED_PRICE_PROVIDERS:
+            raise ConfigError(f"不支持的 volume_provider {volume_provider!r}（{idx_id}）")
         funds_raw = item.get("funds") or {}
         if not isinstance(funds_raw, Mapping):
             raise ConfigError(f"funds 必须是映射（{idx_id}）")
@@ -557,6 +592,13 @@ def load_indices(path: str | Path | None = None, project_root: str | Path | None
                     str(item["price_code"]) if item.get("price_code") else None
                 ),
                 price_asset_class=str(item.get("price_asset_class", "index")),
+                volume_provider=volume_provider,
+                volume_code=(
+                    str(item["volume_code"]) if item.get("volume_code") else None
+                ),
+                volume_asset_class=str(item.get("volume_asset_class", "index")),
+                category=str(item.get("category", "其他")),
+                sort_order=int(item.get("sort_order", 1000)),
             )
         )
     return result

@@ -24,6 +24,8 @@ def test_settings_defaults() -> None:
     assert settings.valuation.dividend_yield_lookback_days == 252
     assert settings.score.weights["pe_percentile"] == pytest.approx(1.0)
     assert [label for _, label in settings.score.bands] == ["低估", "偏低", "合理", "偏高", "高估"]
+    assert settings.sentiment.window_days == 30
+    assert settings.sentiment.baseline_years == pytest.approx(3.0)
 
 
 def test_indices_registry() -> None:
@@ -33,6 +35,10 @@ def test_indices_registry() -> None:
     assert by_id["csi300"].index_code == "000300"
     assert by_id["csi300"].total_return_code == "H00300"
     assert by_id["csi300"].danjuan_code == "SH000300"
+    assert by_id["csi300"].category == "大盘"
+    assert by_id["csi300"].sort_order == 10
+    assert by_id["csi_dlv"].category == "红利"
+    assert by_id["hstech"].category == "科技"
     assert by_id["csi_a50"].index_code == "930050"
     assert by_id["csi_a50"].total_return_code == "930050CNY010"
     assert by_id["csi_dlv"].total_return_code == "H20269"
@@ -47,6 +53,7 @@ def test_indices_registry() -> None:
     assert by_id["cicc300"].index_code == "931069"
     assert by_id["ndx100"].provider == "danjuan"
     assert by_id["ndx100"].price_code == "NDX"
+    assert by_id["ndx100"].volume_code == "QQQ"
     assert by_id["sp500"].price_code == "SPY"
     assert by_id["sp500"].price_asset_class == "etf"
     assert by_id["hstech"].provider == "danjuan"

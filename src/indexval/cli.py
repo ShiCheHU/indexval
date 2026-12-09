@@ -42,6 +42,7 @@ from indexval.adapters.csindex import (
     fetch_weights,
 )
 from indexval.adapters.danjuan import fetch_danjuan_valuation
+from indexval.adapters.eastmoney import fetch_eastmoney_history
 from indexval.adapters.hsi import fetch_hsi_index_history
 from indexval.adapters.nasdaq import fetch_nasdaq_history
 from indexval.adapters.rates import fetch_eastmoney_yields
@@ -245,6 +246,55 @@ def _fetch_price_history(
     )
 
 
+def _fetch_volume_proxy(
+    client: HttpClient,
+    index_cfg: Any,
+    today: date,
+) -> tuple[pd.DataFrame, Any]:
+    """抓取成交量代理（用于 NDX 等指数本身没有成交量数据的情况）。
+
+    Args:
+        client: HTTP 客户端。
+        index_cfg: 指数配置（需有 volume_provider/volume_code）。
+        today: 结束日期。
+
+    Returns:
+        (DataFrame, 原始 JSON)：DataFrame 列 date/volume。
+
+    Raises:
+        DataSourceError: 未实现的价格源或抓取失败。
+    """
+    provider = index_cfg.volume_provider
+    code = index_cfg.volume_code or index_cfg.index_code
+    if provider == "nasdaq":
+        frame, raw = fetch_nasdaq_history(
+            client,
+            code,
+            index_cfg.start_date,
+            today,
+            asset_class=index_cfg.volume_asset_class,
+        )
+    elif provider == "cni":
+        frame, raw = fetch_cni_index_history(
+            client, code, index_cfg.start_date, today
+        )
+    elif provider == "hsi":
+        frame, raw = fetch_hsi_index_history(
+            client, code, index_cfg.start_date, today
+        )
+    elif provider == "eastmoney":
+        frame, raw = fetch_eastmoney_history(
+            client, code, index_cfg.start_date, today
+        )
+    else:
+        raise DataSourceError(
+            f"{index_cfg.name}: 未实现的成交量源 {provider!r}（volume_code={code}）"
+        )
+    if "volume" not in frame.columns:
+        raise DataSourceError(f"{index_cfg.name}: 成交量源没有 volume 列")
+    return frame[["date", "volume"]].dropna(subset=["date"]).reset_index(drop=True), raw
+
+
 def _fetch_csindex_index(
     client: HttpClient,
     conn: Any,
@@ -372,6 +422,26 @@ def _fetch_danjuan_index(
     price, price_raw = _fetch_price_history(client, index_cfg, today)
     if price.empty:
         raise DataSourceError(f"{index_cfg.name}: 价格源返回空数据")
+
+    if index_cfg.volume_provider:
+        volume, volume_raw = _fetch_volume_proxy(client, index_cfg, today)
+        archive_json(
+            settings.project.data_dir,
+            str(index_cfg.volume_provider),
+            f"{index_cfg.volume_code}_volume",
+            volume_raw,
+        )
+        price = price.drop(columns=["volume"], errors="ignore")
+        volume = volume.rename(columns={"volume": "volume_proxy"})
+        price = pd.merge_asof(
+            price.sort_values("date"),
+            volume.sort_values("date"),
+            on="date",
+            direction="backward",
+        )
+        price = price.rename(columns={"volume_proxy": "volume"})
+        LOGGER.info("  成交量代理：%s（%s 行）", index_cfg.volume_code, len(volume))
+
     archive_json(
         settings.project.data_dir,
         str(provider),

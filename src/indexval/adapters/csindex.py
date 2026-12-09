@@ -44,7 +44,7 @@ WEIGHT_URL = (
     "autofile/closeweight/{code}closeweight.xls"
 )
 
-PERF_COLUMNS = ["date", "close", "pe_ttm", "cons_number"]
+PERF_COLUMNS = ["date", "close", "pe_ttm", "volume", "turnover", "cons_number"]
 INDICATOR_COLUMNS = ["date", "index_code", "pe1", "pe2", "dy1", "dy2"]
 CONS_COLUMNS = ["date", "index_code", "stock_code", "stock_name", "exchange"]
 WEIGHT_COLUMNS = ["date", "index_code", "stock_code", "stock_name", "exchange", "weight"]
@@ -98,7 +98,7 @@ def parse_index_perf(payload: Mapping[str, Any]) -> pd.DataFrame:
         payload: 接口 JSON，需包含 data 列表。
 
     Returns:
-        DataFrame，列：date、close、pe_ttm、cons_number。
+        DataFrame，列：date、close、pe_ttm、volume、turnover、cons_number。
 
     Raises:
         DataSourceError: 返回结构不符合预期。
@@ -121,6 +121,8 @@ def parse_index_perf(payload: Mapping[str, Any]) -> pd.DataFrame:
             "date": pd.to_datetime(frame["tradeDate"], format="%Y%m%d", errors="coerce"),
             "close": pd.to_numeric(frame.get("close"), errors="coerce"),
             "pe_ttm": pd.to_numeric(frame.get("peg"), errors="coerce"),
+            "volume": pd.to_numeric(frame.get("tradingVol"), errors="coerce"),
+            "turnover": pd.to_numeric(frame.get("tradingValue"), errors="coerce"),
             "cons_number": pd.to_numeric(frame.get("consNumber"), errors="coerce"),
         }
     )

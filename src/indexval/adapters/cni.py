@@ -30,7 +30,7 @@ from indexval.adapters.base import DataSourceError, HttpClient
 CNI_HISTORY_URL = (
     "https://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat"
 )
-HISTORY_COLUMNS = ["date", "close"]
+HISTORY_COLUMNS = ["date", "close", "volume", "turnover"]
 
 
 def _format_date(value: str | date | datetime) -> str:
@@ -79,16 +79,27 @@ def parse_cni_history(payload: Mapping[str, Any]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame(columns=HISTORY_COLUMNS)
     try:
-        date_index = list(items).index("timestamp")
-        close_index = list(items).index("close")
+        item_names = list(items)
+        date_index = item_names.index("timestamp")
+        close_index = item_names.index("close")
     except ValueError as exc:
         raise DataSourceError(f"国证行情缺少 timestamp/close 字段: {items}") from exc
+    volume_index = item_names.index("volume") if "volume" in item_names else None
+    turnover_index = item_names.index("amount") if "amount" in item_names else None
+
+    def _cell(row: list[Any] | tuple[Any, ...], index: int | None) -> Any:
+        """安全读取一行的可选字段。"""
+        if index is None or len(row) <= index:
+            return None
+        return row[index]
 
     frame = pd.DataFrame(
         [
             {
                 "date": pd.to_datetime(row[date_index], errors="coerce"),
                 "close": pd.to_numeric(row[close_index], errors="coerce"),
+                "volume": pd.to_numeric(_cell(row, volume_index), errors="coerce"),
+                "turnover": pd.to_numeric(_cell(row, turnover_index), errors="coerce"),
             }
             for row in rows
             if isinstance(row, (list, tuple)) and len(row) > max(date_index, close_index)

@@ -3,7 +3,7 @@
 功能：
     把官方行情/PE、国债收益率、最新估值文件组装成一个指数的完整分析结果：
     盈利增速 g、格雷厄姆合理 PE 与安全边际、ERP、多窗口历史分位、综合估值温度、
-    风险指标，以及供报告绘图的历史序列。
+    市场温度/恐慌度、风险指标，以及供报告绘图的历史序列。
 
 说明：
     - PE-TTM 来自中证官方 index-perf 的 peg 字段；隐含盈利 = 指数点位 / PE。
@@ -31,7 +31,6 @@ from indexval.compute.graham import (
     graham_safety_margin,
 )
 from indexval.compute.growth import clamp_growth, trailing_cagr
-from indexval.compute.panic import market_panic
 from indexval.compute.percentile import (
     cheap_percentile,
     latest_percentile,
@@ -49,6 +48,7 @@ from indexval.compute.risk import (
     to_returns,
 )
 from indexval.compute.score import band_for_value, valuation_temperature
+from indexval.compute.sentiment import market_heat, sell_pressure
 from indexval.compute.valuation import earnings_yield_pct, erp, implied_earnings
 from indexval.config import IndexConfig, Settings
 
@@ -258,6 +258,12 @@ def analyze_index(
         else:
             frame[column] = np.nan
     frame["pb"] = frame["pb"].where(frame["pb"] > 0)
+    for column in ("volume", "turnover"):
+        if column in frame.columns:
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+            frame[column] = frame[column].where(frame[column] >= 0)
+        else:
+            frame[column] = np.nan
     frame = frame.dropna(subset=["close"]).set_index("date").sort_index()
     frame.index.name = "date"
 
@@ -431,7 +437,28 @@ def analyze_index(
         "sortino": sortino_ratio(last_year, risk_free_annual_pct=latest_bond),
         "calmar": calmar_ratio(frame["close"]),
     }
-    panic_score, panic_parts = market_panic(frame["close"])
+    # 市场温度/恐慌度：优先用成交额，没有成交额时退回成交量。
+    min_obs = settings.sentiment.min_observations
+    if frame["turnover"].notna().sum() >= min_obs:
+        activity = frame["turnover"]
+        sentiment_basis = "成交额"
+    elif frame["volume"].notna().sum() >= min_obs:
+        activity = frame["volume"]
+        sentiment_basis = "成交量"
+    else:
+        activity = pd.Series(np.nan, index=frame.index)
+        sentiment_basis = None
+    heat_score, heat_parts = market_heat(
+        activity,
+        window_days=settings.sentiment.window_days,
+        baseline_years=settings.sentiment.baseline_years,
+        min_observations=min_obs,
+    )
+    panic_score, panic_parts = sell_pressure(
+        activity,
+        returns,
+        window_days=settings.sentiment.window_days,
+    )
 
     # 历史绘图用序列
     default_window = settings.report.default_window_years
@@ -476,6 +503,12 @@ def analyze_index(
         warnings.append("盈利增速 g 无法计算（历史不足或盈利为负），格雷厄姆结果为空")
     if _finite(latest_row.get("bond_yield_pct")) is None:
         warnings.append("基准利率缺失，ERP/格雷厄姆为空")
+    if heat_score is None:
+        warnings.append("成交额/成交量历史不足，市场温度为空")
+    if panic_score is None:
+        warnings.append("成交额/成交量历史不足，恐慌度为空")
+    if index_cfg.market in {"US", "HK"} and _finite(latest_row.get("roe")) is not None:
+        warnings.append("ROE 为蛋卷 PB/PE 推导口径，可能高于官方指数口径")
     if temperature_result.score == temperature_result.score and temperature_result.coverage < 1:
         warnings.append(
             f"综合温度仅使用可用分项，权重覆盖率 {temperature_result.coverage * 100:.0f}%"
@@ -509,10 +542,15 @@ def analyze_index(
         "growth_pct": _finite(latest_row.get("growth_pct")),
         "temperature": _finite(temperature_result.score),
         "temperature_coverage": temperature_result.coverage,
+        "market_heat": _finite(heat_score),
+        "market_heat_components": {
+            key: _finite(value) for key, value in heat_parts.items()
+        },
         "panic_score": _finite(panic_score),
         "panic_components": {
             key: _finite(value) for key, value in panic_parts.items()
         },
+        "sentiment_basis": sentiment_basis,
         "history_years": history_years,
         "official_date": official_date,
         "official_pe1": _finite(official.get("pe1")),

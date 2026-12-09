@@ -47,6 +47,9 @@ def test_build_report(tmp_path) -> None:
     assert "沪深300" in summary_text
     assert "summary-table" in summary_text
     assert "格雷厄姆" in summary_text
+    assert "市场温度" in summary_text
+    assert "恐慌度" in summary_text
+    assert "class=\"badge\"" not in summary_text
     assert "沪深300" in detail_text
     assert "plotly" in detail_text.lower()
     assert "PE-TTM" in detail_text
