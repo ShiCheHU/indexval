@@ -31,6 +31,7 @@ from indexval.compute.graham import (
     graham_safety_margin,
 )
 from indexval.compute.growth import clamp_growth, trailing_cagr
+from indexval.compute.panic import market_panic
 from indexval.compute.percentile import (
     cheap_percentile,
     latest_percentile,
@@ -430,6 +431,7 @@ def analyze_index(
         "sortino": sortino_ratio(last_year, risk_free_annual_pct=latest_bond),
         "calmar": calmar_ratio(frame["close"]),
     }
+    panic_score, panic_parts = market_panic(frame["close"])
 
     # 历史绘图用序列
     default_window = settings.report.default_window_years
@@ -507,6 +509,10 @@ def analyze_index(
         "growth_pct": _finite(latest_row.get("growth_pct")),
         "temperature": _finite(temperature_result.score),
         "temperature_coverage": temperature_result.coverage,
+        "panic_score": _finite(panic_score),
+        "panic_components": {
+            key: _finite(value) for key, value in panic_parts.items()
+        },
         "history_years": history_years,
         "official_date": official_date,
         "official_pe1": _finite(official.get("pe1")),

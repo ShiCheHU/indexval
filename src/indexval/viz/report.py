@@ -98,14 +98,17 @@ h2 { font-size: 18px; margin: 28px 0 12px; }
 .alert ul { margin: 8px 0 0 18px; padding: 0; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
 .table-wrap { overflow-x: auto; border-radius: 14px; }
-table.summary { width: 100%; border-collapse: collapse; min-width: 1280px; }
+table.summary { width: 100%; border-collapse: collapse; min-width: 900px; }
 table.summary th, table.summary td { padding: 11px 12px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
 table.summary th { position: sticky; top: 0; background: #fbfcfd; cursor: pointer; user-select: none; font-weight: 600; color: #344054; z-index: 2; }
 table.summary th:hover { background: #f1f4f8; }
 table.summary th:first-child, table.summary td:first-child { text-align: left; padding-left: 16px; }
 table.summary th:nth-child(2), table.summary td:nth-child(2) { text-align: left; }
+table.summary th:first-child { left: 0; z-index: 4; box-shadow: 1px 0 0 var(--line); }
+table.summary td:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); box-shadow: 1px 0 0 var(--line); }
 table.summary tbody tr { background: var(--panel); cursor: pointer; transition: background .12s ease; }
 table.summary tbody tr:hover { background: #f8fafc; }
+table.summary tbody tr:hover td:first-child { background: #f8fafc; }
 table.summary td.name { font-weight: 600; }
 .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border-radius: 9px; color: #fff; font-size: 11px; font-weight: 700; margin-right: 9px; vertical-align: middle; letter-spacing: .2px; flex-shrink: 0; }
 table.summary td.name .badge { height: 28px; font-size: 10px; }
@@ -382,37 +385,23 @@ def _summary_row(
     latest = analysis.latest
     conclusion = conclusion_for(method, latest, settings)
     tone = _tone(conclusion)
-    composite_conclusion = conclusion_for("composite", latest, settings)
-    composite_tone = _tone(composite_conclusion)
     temp_label = band_for_value(latest.get("temperature"), settings.score.bands, fallback="")
     temp_tone = _tone(temp_label) if temp_label else "na"
-    erp_suffix = " pp" if settings.valuation.erp_mode == "difference" else "×"
     note_title = "；".join(analysis.warnings)
     warn_icon = (
         f'<span class="warn-icon" title="{html.escape(note_title)}">⚠</span>'
         if analysis.warnings
         else ""
     )
-    funds = analysis.index.funds
     return f"""
 <tr class="tone-{tone}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
   <td class="name" data-sort="{html.escape(analysis.index.name)}">{_badge(analysis.index.color, analysis.index.badge)}{html.escape(analysis.index.name)}{warn_icon}</td>
-  <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
-  <td {_sort_attr(latest.get('earnings_yield_pct'))}>{_fmt(latest.get('earnings_yield_pct'), 2, '%')}</td>
-  <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
-  <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
-  <td {_sort_attr(latest.get('dy_pctl_10y'))}>{_fmt(latest.get('dy_pctl_10y'), 0, '%')}</td>
-  <td {_sort_attr(latest.get('roe_pct'))}>{_fmt(latest.get('roe_pct'), 2, '%')}</td>
-  <td {_sort_attr(latest.get('pe_pctl_10y'))}>{_fmt(latest.get('pe_pctl_10y'), 0, '%')}</td>
-  <td {_sort_attr(latest.get('erp'))}>{_fmt(latest.get('erp'), 2, erp_suffix)}</td>
-  <td {_sort_attr(latest.get('graham_margin_pct'))}>{_fmt(latest.get('graham_margin_pct'), 1, '%')}</td>
-  <td class="temperature tone-{temp_tone}" {_sort_attr(latest.get('temperature'))}>{_fmt(latest.get('temperature'), 0)}</td>
   <td class="conclusion" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}</td>
-  <td class="tone-{composite_tone}" {_sort_attr(composite_conclusion if not _is_num(composite_conclusion) else None)}>{html.escape(composite_conclusion)}</td>
-  <td {_sort_attr(latest.get('vol_1y_pct'))}>{_fmt(latest.get('vol_1y_pct'), 1, '%')}</td>
-  <td {_sort_attr(latest.get('max_drawdown_pct'))}>{_fmt(latest.get('max_drawdown_pct'), 1, '%')}</td>
-  <td {_sort_attr(funds.etf)}>{html.escape(funds.etf or '—')}</td>
-  <td {_sort_attr(funds.otf)}>{html.escape(funds.otf or '—')}</td>
+  <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
+  <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
+  <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
+  <td class="temperature tone-{temp_tone}" {_sort_attr(latest.get('temperature'))}>{_fmt(latest.get('temperature'), 0)}</td>
+  <td {_sort_attr(latest.get('panic_score'))}>{_fmt(latest.get('panic_score'), 0)}</td>
 </tr>"""
 
 
@@ -436,7 +425,7 @@ def _summary_html(
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     rows = "".join(_summary_row(a, settings, method) for a in analyses)
     if not rows:
-        rows = '<tr><td colspan="17" class="empty">暂无数据，请先运行 indexval fetch</td></tr>'
+        rows = '<tr><td colspan="7" class="empty">暂无数据，请先运行 indexval fetch</td></tr>'
     legend = (
         '<div class="legend">颜色：'
         '<i style="background:var(--good)"></i>低估 '
@@ -462,22 +451,12 @@ def _summary_html(
         )
     headers = [
         ("名称", "text"),
-        ("PE-TTM", "num"),
-        ("盈利收益率", "num"),
-        ("PB", "num"),
-        ("股息率", "num"),
-        ("股息率分位(10Y)", "num"),
-        ("ROE", "num"),
-        ("PE分位(10Y)", "num"),
-        ("ERP", "num"),
-        ("格雷厄姆安全边际", "num"),
-        ("估值温度", "num"),
         ("结论", "text"),
-        ("综合结论", "text"),
-        ("1Y波动", "num"),
-        ("最大回撤", "num"),
-        ("场内基金", "text"),
-        ("场外基金", "text"),
+        ("股息率", "num"),
+        ("市盈率", "num"),
+        ("市净率", "num"),
+        ("温度", "num"),
+        ("市场恐慌度", "num"),
     ]
     header_html = "".join(
         f'<th data-type="{kind}">{html.escape(label)}</th>' for label, kind in headers
@@ -510,7 +489,7 @@ def _summary_html(
       <tbody>{rows}</tbody>
     </table>
   </div>
-  <p class="note">PB/ROE 来自蛋卷周频数据（无对应代码的指数显示“—”）；股息率优先显示官方/蛋卷当前值，A 股与创业板的历史分位由全收益指数与价格指数的 12 个月收益差推导。估值温度 0–100，越高越贵；温度与结论是长期赔率指标，不是短期择时信号。</p>
+  <p class="note">表格只保留结论、股息率、市盈率、市净率、温度与市场恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。温度 0–100 越高越贵；恐慌度 1–100 越高表示短期价格压力越大，二者不是同一个指标。</p>
   <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
 </div>
 <script>{_SORT_JS}</script>
@@ -531,10 +510,16 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
     """
     latest = analysis.latest
     conclusion = conclusion_for(method, latest, settings)
+    composite_conclusion = conclusion_for("composite", latest, settings)
     erp_suffix = " pp" if settings.valuation.erp_mode == "difference" else "×"
     pb_sub = "蛋卷周频（向后取值）" if latest.get("pb") is not None else "暂无数据"
     roe_sub = "蛋卷周频（向后取值）" if latest.get("roe_pct") is not None else "暂无数据"
     dy_sub = "官方/蛋卷当前值" if latest.get("dy_pct") is not None else "暂无数据"
+    panic_sub = (
+        "1–100，越高越恐慌（波动/回撤/动量/距高点）"
+        if latest.get("panic_score") is not None
+        else "历史不足"
+    )
     cards = [
         ("PE-TTM", _fmt(latest.get("pe_ttm"), 2), "滚动市盈率"),
         ("盈利收益率", _fmt(latest.get("earnings_yield_pct"), 2, "%"), "1 / PE"),
@@ -546,7 +531,9 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("ERP", _fmt(latest.get("erp"), 2, erp_suffix), "盈利收益率 − 10Y国债"),
         ("格雷厄姆边际", _fmt(latest.get("graham_margin_pct"), 1, "%"), "合理PE / 当前PE − 1"),
         ("估值温度", _fmt(latest.get("temperature"), 0), "0–100，越高越贵"),
+        ("市场恐慌度", _fmt(latest.get("panic_score"), 0), panic_sub),
         ("结论", html.escape(conclusion), METHOD_LABELS.get(method, method)),
+        ("综合结论", html.escape(composite_conclusion), "综合温度分档"),
         ("1Y 波动", _fmt(latest.get("vol_1y_pct"), 1, "%"), "年化"),
         ("最大回撤", _fmt(latest.get("max_drawdown_pct"), 1, "%"), "全历史"),
     ]
@@ -922,6 +909,23 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("数据日期", _date_text(latest.get("date"))),
         ("官方估值日期", _date_text(latest.get("official_date"))),
     ]
+    panic_parts = latest.get("panic_components") or {}
+    if panic_parts:
+        labels = {
+            "volatility": "波动",
+            "drawdown": "回撤",
+            "momentum": "动量",
+            "distance_from_high": "距高点",
+        }
+        items.append(
+            (
+                "恐慌度分项",
+                " / ".join(
+                    f"{labels.get(key, key)} {_fmt(value, 0)}"
+                    for key, value in panic_parts.items()
+                ),
+            )
+        )
     if _is_num(latest.get("bond_yield_pct")) and float(latest["bond_yield_pct"]) < 3.0:
         items.append(
             (

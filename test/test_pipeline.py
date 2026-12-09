@@ -60,6 +60,9 @@ def test_analyze_index_csi300(settings, indices) -> None:
     assert 0 <= latest["pe_pctl_10y"] <= 100
     assert 0 <= latest["temperature"] <= 100
     assert latest["dy_pct"] == pytest.approx(3.2)
+    assert latest["panic_score"] is not None
+    assert 1 <= latest["panic_score"] <= 100
+    assert latest["panic_components"]
     assert latest["conclusion"] in {"低估", "显著低估", "偏低", "合理", "偏高", "高估", "数据不足"}
     assert set(analysis.components).issubset(
         {"pe_percentile", "erp_percentile", "graham_margin_percentile"}
