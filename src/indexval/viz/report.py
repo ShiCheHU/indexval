@@ -641,6 +641,17 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
             f"近{settings.risk.window_years}年最大回撤",
         ),
     ]
+    if latest.get("sector_fair_pe") is not None:
+        coverage = latest.get("sector_fair_pe_effective_coverage")
+        sub = (
+            f"按行业权重合成，覆盖率 {coverage * 100:.0f}%"
+            if coverage is not None
+            else "按行业权重合成（Gordon 模型）"
+        )
+        cards.insert(
+            9,
+            ("行业合理PE", _fmt(latest.get("sector_fair_pe"), 1), sub),
+        )
     return "".join(
         f'<div class="card"><div class="label">{html.escape(label)}</div>'
         f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
@@ -649,7 +660,7 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
 
 
 def _industry_block(analysis: IndexAnalysis) -> str:
-    """生成详情页行业占比表。
+    """生成详情页行业占比表（含行业合理 PE，如果可用）。
 
     Args:
         analysis: 单指数分析（holdings 可空）。
@@ -671,18 +682,54 @@ def _industry_block(analysis: IndexAnalysis) -> str:
         return ""
     grouped = frame.groupby("industry")["weight"].sum().sort_values(ascending=False)
     total = grouped.sum()
-    rows = "".join(
-        f"<tr><td>{rank}</td><td>{html.escape(str(industry))}</td>"
-        f"<td {_sort_attr(weight)}>{_fmt(weight, 2, '%')}</td></tr>"
-        for rank, (industry, weight) in enumerate(grouped.items(), start=1)
-    )
+    sector_rows = {
+        str(row.get("label")): row
+        for row in (analysis.latest.get("sector_fair_pe_rows") or [])
+    }
+    has_fair_pe = bool(sector_rows)
+    note_parts = [
+        "按成分股权重聚合；行业分类来自各数据源（A 股为东方财富行业、创业板为国证行业、恒生科技为 HSI 行业分类、美股为 Nasdaq ICB 行业）",
+        f"合计：{_fmt(total, 2, '%')}",
+    ]
+    if has_fair_pe:
+        updated = analysis.latest.get("sector_metrics_updated_at")
+        note_parts.append(
+            f"行业合理 PE = (1+g)/(r−g)：r 为 Damodaran 行业股权成本、g 为行业基本面增速"
+            f"（数据更新于 {updated or '—'}，多行业映射取均值；未映射/缺数据行业不计入）"
+        )
+    head = "<tr><th>#</th><th>行业</th><th>权重</th>"
+    if has_fair_pe:
+        head += "<th>合理PE</th><th>股权成本r</th><th>增速g</th>"
+    head += "</tr>"
+    rows = ""
+    for rank, (industry, weight) in enumerate(grouped.items(), start=1):
+        row = sector_rows.get(str(industry))
+        cells = (
+            f"<td>{rank}</td><td>{html.escape(str(industry))}</td>"
+            f"<td {_sort_attr(weight)}>{_fmt(weight, 2, '%')}</td>"
+        )
+        if has_fair_pe:
+            if row and row.get("fair_pe") is not None:
+                cells += (
+                    f"<td {_sort_attr(row['fair_pe'])}>{_fmt(row['fair_pe'], 1)}</td>"
+                    f"<td>{_fmt(row.get('cost_of_equity_pct'), 1, '%')}</td>"
+                    f"<td>{_fmt(row.get('growth_pct'), 1, '%')}</td>"
+                )
+            else:
+                status = {
+                    "未映射": "未映射",
+                    "缺行业数据": "缺行业数据",
+                    "计算无效": "计算无效",
+                }.get((row or {}).get("status"), "—")
+                cells += f'<td class="note">—</td><td class="note" colspan="2">{status}</td>'
+        rows += f"<tr>{cells}</tr>"
     return f"""
 <h2>行业占比</h2>
 <div class="panel panel-body">
-  <p class="note">按成分股权重聚合；行业分类来自各数据源（A 股为东方财富行业、创业板为国证行业、恒生科技为 HSI 行业分类）；合计：{_fmt(total, 2, '%')}。</p>
+  <p class="note">{'；'.join(note_parts)}。</p>
   <div class="holdings-wrap">
     <table class="holdings">
-      <thead><tr><th>#</th><th>行业</th><th>权重</th></tr></thead>
+      <thead>{head}</thead>
       <tbody>{rows}</tbody>
     </table>
   </div>
@@ -1161,6 +1208,21 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
                 "Y 低于 3%，合理 PE 对利率高度敏感，绝对安全边际请结合分位解读",
             )
         )
+    if latest.get("sector_fair_pe") is not None:
+        items.append(
+            (
+                "行业合理 PE",
+                f"{_fmt(latest.get('sector_fair_pe'), 1)}（等效，Gordon 模型按行业权重合成；"
+                f"覆盖率 {_fmt(latest.get('sector_fair_pe_effective_coverage'), 0, '%')}；"
+                f"安全边际 {_fmt(latest.get('sector_margin_pct'), 1, '%')}）",
+            )
+        )
+        if latest.get("sector_metrics_updated_at") is not None:
+            items.append(
+                ("行业数据更新", str(latest.get("sector_metrics_updated_at")) + "（Damodaran，NYU Stern）")
+            )
+    if latest.get("conclusion_basis") == "sector_fair_pe":
+        items.append(("结论依据", "行业等效合理 PE 安全边际（覆盖率达标时替代格雷厄姆公式）"))
     return "".join(
         f"<div>{html.escape(label)}：<b>{html.escape(str(value))}</b></div>" for label, value in items
     )
@@ -1227,13 +1289,91 @@ def _concept_notes(risk_years: int = 1) -> str:
 """
 
 
-def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> str:
+def _external_refs_block(
+    analysis: IndexAnalysis,
+    external_refs: Mapping[str, Mapping[str, Any]] | None,
+) -> str:
+    """生成详情页外部估值参考块（目前仅标普500 的 FactSet 周报）。
+
+    Args:
+        analysis: 单指数分析。
+        external_refs: 外部估值字典（name -> {label, value, as_of}），可为空。
+
+    Returns:
+        HTML 字符串；非标普500 或无数据时返回空串。
+    """
+    if analysis.index.id != "sp500" or not external_refs:
+        return ""
+    pe_ttm = analysis.latest.get("pe_ttm")
+    growth_pct = analysis.latest.get("growth_pct")
+
+    def value(name: str) -> str:
+        item = external_refs.get(name)
+        if not item or item.get("value") is None:
+            return "—"
+        return _fmt(item["value"], 2)
+
+    as_of = ""
+    for item in external_refs.values():
+        if item.get("as_of") is not None:
+            as_of = f"报告日期：{item['as_of']}（每周五更新）"
+            break
+    growth_rows = []
+    for name, item in sorted(external_refs.items()):
+        if name.startswith("sp500_earnings_growth_") and item.get("value") is not None:
+            cy = name.rsplit("_", 1)[-1]
+            rev = external_refs.get(f"sp500_revenue_growth_{cy}", {})
+            growth_rows.append(
+                f"<tr><td>{cy}</td>"
+                f"<td {_sort_attr(item['value'])}>{_fmt(item['value'], 1, '%')}</td>"
+                f"<td>{_fmt(rev.get('value'), 1, '%')}</td></tr>"
+            )
+    growth_table = ""
+    if growth_rows:
+        growth_table = (
+            "<table class='holdings'><thead><tr><th>日历年</th><th>盈利增速</th>"
+            f"<th>营收增速</th></tr></thead><tbody>{''.join(growth_rows)}</tbody></table>"
+        )
+    return f"""
+<h2>外部参考 · 美股（FactSet 周报 + VIX）</h2>
+<div class="panel panel-body">
+  <p class="note">{as_of}；来源：
+    <a href="https://advantage.factset.com/earnings-insight">FactSet Earnings Insight（免费周报）</a>、
+    VIX 行情（新浪财经，CBOE 数据）。
+    用于对照本项目口径（本项目 PE-TTM 来自蛋卷，与 FactSet 的 forward/trailing 口径不同，只作参考不作替代）。</p>
+  <table class="holdings">
+    <thead><tr><th>指标</th><th>外部</th><th>本项目对照</th></tr></thead>
+    <tbody>
+      <tr><td>标普500 未来12个月PE（forward）</td><td {_sort_attr(external_refs.get('sp500_forward_pe', {}).get('value'))}>{value('sp500_forward_pe')}</td><td rowspan="3">PE-TTM：{_fmt(pe_ttm, 2)}<br>PE 10Y分位：{_fmt(analysis.latest.get('pe_pctl_10y'), 0, '%')}</td></tr>
+      <tr><td>· 5年均值</td><td>{value('sp500_forward_pe_5y_avg')}</td></tr>
+      <tr><td>· 10年均值</td><td>{value('sp500_forward_pe_10y_avg')}</td></tr>
+      <tr><td>标普500 过去12个月PE（trailing）</td><td {_sort_attr(external_refs.get('sp500_trailing_pe', {}).get('value'))}>{value('sp500_trailing_pe')}</td><td rowspan="3">Graham g：{_fmt(growth_pct, 1, '%')}<br>（近5年盈利CAGR，口径不同）</td></tr>
+      <tr><td>· 5年均值</td><td>{value('sp500_trailing_pe_5y_avg')}</td></tr>
+      <tr><td>· 10年均值</td><td>{value('sp500_trailing_pe_10y_avg')}</td></tr>
+      <tr><td>下一日历年自下而上EPS预期</td><td>${value('sp500_bottom_up_eps_next_cy')}</td><td>隐含盈利 = 点位/PE</td></tr>
+      <tr><td>VIX 恐慌指数（30天期权隐含波动率）</td><td {_sort_attr(external_refs.get('vix_close', {}).get('value'))}>{value('vix_close')}（日涨跌 {value('vix_change_pct')}%）</td><td rowspan="2">自算恐慌度：{_fmt(analysis.latest.get('panic_score'), 0)}<br>（近30日下跌日成交额占比，1–100，口径不同）</td></tr>
+      <tr><td>· 参考区间</td><td>&lt;15 平静 / 20 中性 / &gt;30 恐慌</td></tr>
+    </tbody>
+  </table>
+  {growth_table}
+  <p class="note">说明：FactSet forward P/E 使用分析师未来12个月 EPS 一致预期；trailing 使用过去12个月实际 EPS。本项目 PE-TTM 为蛋卷滚动市盈率、g 为隐含盈利 CAGR，两者口径不同，差值不代表错误。VIX 是期权市场对标普500 未来 30 天年化波动的定价，衡量避险情绪；本项目恐慌度衡量卖出成交额占比，两者互补。</p>
+</div>
+"""
+
+
+def _detail_html(
+    analysis: IndexAnalysis,
+    settings: Settings,
+    method: str,
+    external_refs: Mapping[str, Mapping[str, Any]] | None = None,
+) -> str:
     """生成单指数详情页 HTML。
 
     Args:
         analysis: 单指数分析。
         settings: 全局配置。
         method: 结论方法。
+        external_refs: 外部估值参考（name -> {label, value, as_of}），可为空。
 
     Returns:
         完整 HTML 字符串。
@@ -1298,6 +1438,7 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
   <div class="panel panel-body kv">{_params_block(analysis, settings, method)}</div>
   {_holdings_block(analysis)}
   {_industry_block(analysis)}
+  {_external_refs_block(analysis, external_refs)}
   {_concept_notes(settings.risk.window_years)}
   <div class="toolbar range-toolbar" id="range-bar"
        data-min="{date_min}" data-max="{date_max}"
@@ -1355,6 +1496,7 @@ def build_report(
     settings: Settings,
     output_dir: str | Path | None = None,
     method: str | None = None,
+    external_refs: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """生成汇总页与各指数详情页。
 
@@ -1363,6 +1505,8 @@ def build_report(
         settings: 全局配置。
         output_dir: 输出目录；默认 settings.project.reports_dir。
         method: 结论方法；默认 settings.valuation.method。
+        external_refs: 外部估值参考（name -> {label, value, as_of}），
+            目前用于标普500 详情页的 FactSet 周报对照。
 
     Returns:
         {"summary": Path, "details": {index_id: Path}, "method": str}
@@ -1384,7 +1528,7 @@ def build_report(
     for analysis in analyses:
         path = target / f"detail_{analysis.index.id}.html"
         path.write_text(
-            _detail_html(analysis, settings, chosen_method),
+            _detail_html(analysis, settings, chosen_method, external_refs),
             encoding="utf-8",
         )
         details[analysis.index.id] = path

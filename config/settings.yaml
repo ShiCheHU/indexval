@@ -71,6 +71,104 @@ industry:
     - composition_adjusted_history     # 行业构成不变的历史分位
     - graham_sector_growth             # 行业增速进入格雷厄姆合理 PE
   min_sector_coverage: 0.8             # 行业权重覆盖率低于该值时不输出结果
+  # Damodaran 行业数据合成“等效合理 PE”（数据每年 1 月更新，来源 NYU Stern）：
+  #   行业合理 PE = (1+g) / (r-g)（Gordon 模型）
+  #   指数等效合理 PE = 按指数行业权重加权的行业合理 PE
+  damodaran:
+    # 美国指数用 us 口径；其余（中国/香港）默认 emerging（含国家风险溢价）。
+    default_universe: emerging
+    us_markets: [US]
+    # Gordon 分母最低 r-g 差（百分点），防止低利差时合理 PE 爆炸。
+    min_spread_pct: 2.5
+    # 行业增速截断区间（%）。Gordon 是永续模型，长期增速不应超过名义 GDP
+    # 增长（Damodaran 自己用无风险利率做终值增速）；负增速截断到 0。
+    growth_min_pct: 0.0
+    growth_max_pct: 5.0
+    # 行业增速缺失时，回退到指数级 g。
+    fallback_to_index_growth: true
+    # Damodaran 只发布美国行业基本面增速；新兴市场统一用指数级 g，
+    # 避免用美国行业增速套中国/香港行业造成失真。
+    emerging_uses_index_growth: true
+    # 行业覆盖率达标时，用等效合理 PE 出结论（否则用原格雷厄姆公式）。
+    use_for_conclusion: true
+  # 本项目行业标签 -> Damodaran 行业名（可用列表，多行业取均值）。
+  # 映射是近似值：标签本身是粗粒度行业，Damodaran 行业是最接近的代表。
+  label_map:
+    # --- 恒生科技（HSI 行业，繁体）---
+    資訊科技業: "Software (Internet)"
+    非必需性消費: "Retail (Special Lines)"
+    醫療保健業: "Heathcare Information and Technology"
+    金融業: ["Bank (Money Center)", "Financial Svcs. (Non-bank & Insurance)", "Insurance (Life)"]
+    電訊業: ["Telecom. Services", "Telecom (Wireless)"]
+    必需性消費: ["Beverage (Alcoholic)", "Food Processing", "Household Products"]
+    能源業: ["Oil/Gas (Integrated)", "Oil/Gas (Production and Exploration)"]
+    工業: ["Machinery", "Aerospace/Defense", "Transportation"]
+    原材料業: ["Chemical (Basic)", "Metals & Mining", "Steel"]
+    公用事業: ["Utility (General)", "Utility (Water)"]
+    地產建築業: ["Real Estate (Development)", "R.E.I.T."]
+    # --- 国证行业（创业板，简体）---
+    工业: ["Machinery", "Aerospace/Defense", "Transportation"]
+    电信业务: ["Telecom. Services", "Software (Internet)"]
+    金融: ["Bank (Money Center)", "Financial Svcs. (Non-bank & Insurance)", "Insurance (Life)"]
+    医药卫生: ["Drugs (Pharmaceutical)", "Drugs (Biotechnology)", "Healthcare Products"]
+    信息技术: ["Semiconductor", "Software (System & Application)", "Computers/Peripherals"]
+    主要消费: ["Beverage (Alcoholic)", "Food Processing", "Household Products"]
+    可选消费: ["Retail (Special Lines)", "Auto & Truck", "Hotel/Gaming"]
+    原材料: ["Chemical (Basic)", "Metals & Mining", "Steel"]
+    能源: ["Oil/Gas (Integrated)", "Oil/Gas (Production and Exploration)"]
+    公用事业: ["Utility (General)", "Utility (Water)"]
+    房地产: ["Real Estate (Development)", "R.E.I.T."]
+    # --- Nasdaq GICS 行业（筛选器批量接口）与 ICB（个股 summary 兜底）---
+    Technology: ["Semiconductor", "Software (System & Application)", "Computers/Peripherals"]
+    Telecommunications: ["Telecom. Services", "Telecom (Wireless)"]
+    "Health Care": ["Drugs (Pharmaceutical)", "Drugs (Biotechnology)", "Healthcare Products"]
+    Finance: ["Bank (Money Center)", "Financial Svcs. (Non-bank & Insurance)", "Insurance (Life)"]
+    Financials: ["Bank (Money Center)", "Financial Svcs. (Non-bank & Insurance)", "Insurance (Life)"]
+    "Real Estate": ["R.E.I.T.", "Real Estate (Development)"]
+    "Consumer Discretionary": ["Retail (Special Lines)", "Auto & Truck", "Hotel/Gaming"]
+    "Consumer Staples": ["Beverage (Alcoholic)", "Food Processing", "Household Products"]
+    Industrials: ["Machinery", "Aerospace/Defense", "Transportation"]
+    "Basic Materials": ["Chemical (Basic)", "Metals & Mining", "Steel"]
+    Energy: ["Oil/Gas (Integrated)", "Oil/Gas (Production and Exploration)"]
+    Utilities: ["Utility (General)", "Utility (Water)"]
+    Miscellaneous: "Diversified"
+    # --- 东方财富行业（A 股，限流解除后启用；标签以实际抓取为准）---
+    银行: "Banks (Regional)"
+    银行Ⅱ: "Banks (Regional)"
+    酿酒行业: "Beverage (Alcoholic)"
+    白酒: "Beverage (Alcoholic)"
+    食品饮料: "Food Processing"
+    证券: "Brokerage & Investment Banking"
+    证券Ⅱ: "Brokerage & Investment Banking"
+    保险: ["Insurance (Life)", "Insurance (Prop/Cas.)"]
+    保险Ⅱ: ["Insurance (Life)", "Insurance (Prop/Cas.)"]
+    半导体: "Semiconductor"
+    软件开发: "Software (System & Application)"
+    计算机设备: "Computers/Peripherals"
+    通信设备: "Telecom. Equipment"
+    通信服务: "Telecom. Services"
+    化学制药: "Drugs (Pharmaceutical)"
+    医疗器械: "Healthcare Products"
+    生物制品: "Drugs (Biotechnology)"
+    电力行业: "Utility (General)"
+    煤炭行业: "Coal & Related Energy"
+    钢铁行业: "Steel"
+    有色金属: "Metals & Mining"
+    汽车整车: "Auto & Truck"
+    汽车零部件: "Auto Parts"
+    房地产开发: "Real Estate (Development)"
+    工程建设: "Engineering/Construction"
+    家电行业: "Electronics (Consumer & Office)"
+    航空机场: "Air Transport"
+    航天航空: "Aerospace/Defense"
+    光伏设备: "Green & Renewable Energy"
+    电池: "Electrical Equipment"
+    石油行业: "Oil/Gas (Integrated)"
+    化学制品: "Chemical (Basic)"
+    化学原料: "Chemical (Basic)"
+    贵金属: "Precious Metals"
+    电子元件: "Electronics (General)"
+    消费电子: "Electronics (Consumer & Office)"
 
 score:
   # 综合估值温度（0–100，越高越贵）。

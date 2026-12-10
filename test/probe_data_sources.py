@@ -33,6 +33,11 @@ if str(SRC) not in sys.path:
 
 from indexval.adapters.base import HttpClient  # noqa: E402
 from indexval.adapters.cni import fetch_cni_index_history  # noqa: E402
+from indexval.adapters.damodaran import (  # noqa: E402
+    fetch_damodaran_metrics,
+    fetch_nasdaq_stock_sector,
+)
+from indexval.adapters.factset import fetch_latest_earnings_insight  # noqa: E402
 from indexval.adapters.csindex import (  # noqa: E402
     fetch_index_perf,
     fetch_indicator,
@@ -298,6 +303,40 @@ def check_hsi() -> str:
     return f"HTTP 200，{len(response.text)} 字符"
 
 
+def check_damodaran() -> str:
+    """检查 Damodaran 行业数据（行业等效合理 PE 的输入）。"""
+    client = HttpClient(timeout_seconds=30, retries=2, rate_limit_seconds=0.5)
+    frame, files = fetch_damodaran_metrics(client)
+    if frame.empty or "cost_of_equity" not in frame.columns:
+        raise RuntimeError("Damodaran 指标为空")
+    universes = sorted(set(frame["universe"]))
+    updated = frame["updated_at"].max().date()
+    return (
+        f"{len(frame)} 行（{'/'.join(universes)}），更新于 {updated}，"
+        f"文件 {len(files)} 个"
+    )
+
+
+def check_factset() -> str:
+    """检查 FactSet Earnings Insight 周报（标普500 外部对照）。"""
+    client = HttpClient(timeout_seconds=30, retries=2, rate_limit_seconds=0.5)
+    result, _, url = fetch_latest_earnings_insight(client)
+    forward = result.get("forward_pe")
+    trailing = result.get("trailing_pe")
+    if forward is None or trailing is None:
+        raise RuntimeError(f"解析不完整: {result}")
+    return f"{result['report_date']} forward={forward} trailing={trailing}（{url.rsplit('/', 1)[-1]}）"
+
+
+def check_nasdaq_stock_sector() -> str:
+    """检查 Nasdaq 个股 summary 行业字段（美股持仓行业占比）。"""
+    client = HttpClient(timeout_seconds=30, retries=2, rate_limit_seconds=0.5)
+    info = fetch_nasdaq_stock_sector(client, "AAPL")
+    if not info.get("sector") or not info.get("industry"):
+        raise RuntimeError(f"行业字段缺失: {info}")
+    return f"AAPL → {info['sector']} / {info['industry']}"
+
+
 def main() -> int:
     """运行全部探测并汇总。
 
@@ -321,6 +360,9 @@ def main() -> int:
     run_check("Invesco QQQ 持仓下载（Phase 3）", check_qqq, required=False)
     run_check("Nasdaq 官方 NDX 权重（Phase 3）", check_nasdaq_ndx, required=False)
     run_check("恒生指数公司页面（Phase 3）", check_hsi, required=False)
+    run_check("Damodaran 行业数据", check_damodaran, required=False)
+    run_check("FactSet Earnings Insight 周报", check_factset, required=False)
+    run_check("Nasdaq 个股行业（ICB）", check_nasdaq_stock_sector, required=False)
 
     print("-" * 78)
     failures = sum(1 for _, status, _ in RESULTS if status == "FAIL")

@@ -44,18 +44,27 @@ from indexval.adapters.csindex import (
     fetch_indicator,
     fetch_weights,
 )
+from indexval.adapters.damodaran import (
+    fetch_damodaran_metrics,
+    fetch_nasdaq_stock_sector,
+)
 from indexval.adapters.danjuan import fetch_danjuan_valuation
 from indexval.adapters.eastmoney import (
     fetch_eastmoney_history,
     fetch_stock_industries,
 )
+from indexval.adapters.factset import (
+    factset_db_rows,
+    fetch_latest_earnings_insight,
+)
 from indexval.adapters.hsi import (
     fetch_hsi_constituents,
     fetch_hsi_index_history,
 )
-from indexval.adapters.nasdaq import fetch_nasdaq_history
+from indexval.adapters.nasdaq import fetch_nasdaq_history, fetch_nasdaq_screener
 from indexval.adapters.qqq import fetch_qqq_holdings
 from indexval.adapters.rates import fetch_eastmoney_yields
+from indexval.adapters.sina import fetch_sina_vix
 from indexval.adapters.ssga import fetch_spy_holdings
 from indexval.compute.pipeline import IndexAnalysis, analyze_index
 from indexval.config import (
@@ -480,6 +489,13 @@ def _fetch_holdings_for_index(
 
     exchange = "CN" if index_id == "chinext" else ("HK" if index_id == "hstech" else "US")
     normalized = _normalize_holdings(frame, exchange=exchange)
+    if index_id in {"sp500", "ndx100"}:
+        try:
+            normalized = _enrich_us_sectors(client, conn, index_id, normalized)
+            hit = int(normalized["industry"].notna().sum())
+            LOGGER.info("  美股行业（Nasdaq）：命中 %s/%s", hit, len(normalized))
+        except Exception as exc:  # noqa: BLE001 - 行业是补充数据，失败不致命
+            LOGGER.warning("  %s 的 Nasdaq 行业抓取失败: %s", index_id, exc)
     count = db.upsert_weights(conn, index_id, normalized, source=source)
     LOGGER.info("  持仓权重：%s 行（%s）", count, source)
     return count
@@ -643,6 +659,183 @@ def _merge_fundamentals(
     return merged.drop(columns=[c for c in ("pe_fund", "pb_fund", "roe_fund") if c in merged.columns])
 
 
+def _fetch_external_references(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+) -> None:
+    """抓取外部参考数据（Damodaran 行业指标 + FactSet 周报）。
+
+    属于补充数据，失败只记录警告，不影响主流程退出码。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+
+    Returns:
+        None
+    """
+    try:
+        metrics, files = fetch_damodaran_metrics(client)
+        for name, content in files.items():
+            archive_bytes(
+                settings.project.data_dir,
+                "damodaran",
+                name.rsplit(".", 1)[0],
+                content,
+                suffix=".xls",
+            )
+        count = db.upsert_industry_metrics(conn, metrics)
+        updated = (
+            metrics["updated_at"].max().date()
+            if not metrics.empty and metrics["updated_at"].notna().any()
+            else "?"
+        )
+        LOGGER.info("Damodaran 行业指标：写入 %s 行（更新于 %s）", count, updated)
+    except (DataSourceError, ValueError) as exc:
+        LOGGER.warning("Damodaran 行业指标抓取失败: %s", exc)
+    try:
+        result, content, url = fetch_latest_earnings_insight(client)
+        archive_bytes(
+            settings.project.data_dir,
+            "factset",
+            f"earnings_insight_{result.get('report_date')}",
+            content,
+            suffix=".pdf",
+        )
+        count = db.upsert_external_valuation(conn, factset_db_rows(result))
+        LOGGER.info(
+            "FactSet 周报（%s，%s）：写入 %s 条外部估值",
+            result.get("report_date"),
+            url,
+            count,
+        )
+    except (DataSourceError, ValueError) as exc:
+        LOGGER.warning("FactSet 周报抓取失败: %s", exc)
+    try:
+        vix = fetch_sina_vix(client)
+        rows = [
+            {
+                "source": "vix",
+                "name": "vix_close",
+                "label": "VIX 恐慌指数",
+                "value": vix.get("price"),
+                "as_of": vix.get("quote_date"),
+            },
+            {
+                "source": "vix",
+                "name": "vix_change_pct",
+                "label": "VIX 日涨跌幅(%)",
+                "value": vix.get("change_pct"),
+                "as_of": vix.get("quote_date"),
+            },
+        ]
+        count = db.upsert_external_valuation(conn, rows)
+        LOGGER.info(
+            "VIX 恐慌指数：%s（%s，写入 %s 条）",
+            vix.get("price"),
+            vix.get("quote_date"),
+            count,
+        )
+    except (DataSourceError, ValueError) as exc:
+        LOGGER.warning("VIX 抓取失败: %s", exc)
+
+
+def _enrich_us_sectors(
+    client: HttpClient,
+    conn: Any,
+    index_id: str,
+    holdings: pd.DataFrame,
+) -> pd.DataFrame:
+    """给美股持仓补 GICS 行业（Nasdaq 全市场筛选器批量接口 + 本地缓存）。
+
+    批量接口一次返回全部美股约 7000 只的行业，基本一轮就全部命中；
+    个别缺失的股票再用个股 summary 兜底（限少量，避免接口抖动时拖慢）。
+    同时用缓存修补该指数历史快照中缺失的行业。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        index_id: 指数 id（用于修补历史快照）。
+        holdings: 标准化持仓（stock_code 为 ticker）。
+
+    Returns:
+        带 industry 列的持仓；抓取失败的部分行业为空。
+    """
+    if holdings is None or holdings.empty:
+        return holdings
+    tickers = sorted(
+        {str(t).upper() for t in holdings["stock_code"].dropna().astype(str)}
+    )
+    cached = db.load_stock_sectors(conn, tickers)
+    have = set(cached["ticker"].astype(str)) if not cached.empty else set()
+    missing = [t for t in tickers if t not in have]
+    if missing:
+        try:
+            screener = fetch_nasdaq_screener(client)
+            wanted = screener[screener["ticker"].isin(missing)]
+            if not wanted.empty:
+                db.upsert_stock_sectors(conn, wanted)
+                LOGGER.info(
+                    "  美股行业（批量）：命中 %s/%s", len(wanted), len(missing)
+                )
+        except (DataSourceError, ValueError) as exc:
+            LOGGER.warning("  Nasdaq 筛选器抓取失败，改用逐个查询: %s", exc)
+    cached = db.load_stock_sectors(conn, tickers)
+    have = set(cached["ticker"].astype(str)) if not cached.empty else set()
+    still_missing = [t for t in tickers if t not in have]
+    if still_missing:
+        # 兜底：逐个查 summary；单票失败即放弃该票（不重试，避免接口抖动拖慢）
+        fallback_client = HttpClient(
+            timeout_seconds=10.0,
+            retries=0,
+            rate_limit_seconds=0.2,
+        )
+        fetched: list[dict[str, str]] = []
+        for position, ticker in enumerate(still_missing[:50], 1):
+            info = fetch_nasdaq_stock_sector(fallback_client, ticker)
+            if info.get("sector"):
+                fetched.append(info)
+        if fetched:
+            db.upsert_stock_sectors(
+                conn,
+                pd.DataFrame(fetched, columns=["ticker", "sector", "industry"]),
+            )
+            LOGGER.info("  美股行业（逐个兜底）：命中 %s", len(fetched))
+        if len(still_missing) > len(fetched):
+            LOGGER.info(
+                "  美股行业：仍缺 %s 只（下次抓取重试）",
+                len(still_missing) - len(fetched),
+            )
+    cached = db.load_stock_sectors(conn, tickers)
+    if cached.empty:
+        return holdings
+    # 用缓存修补同一指数历史快照中缺失的行业（旧代码写入的快照没有行业列）。
+    cached_register = cached[cached["sector"].notna() & (cached["sector"] != "")]
+    if not cached_register.empty:
+        conn.register("_sector_cache", cached_register)
+        conn.execute(
+            """
+            UPDATE index_weights SET industry = s.sector, fetched_at = now()
+            FROM _sector_cache s
+            WHERE index_weights.index_id = ?
+              AND (index_weights.industry IS NULL OR index_weights.industry = '')
+              AND upper(index_weights.stock_code) = upper(s.ticker)
+            """,
+            [str(index_id)],
+        )
+    merged = holdings.merge(
+        cached.rename(columns={"ticker": "stock_code"}),
+        on="stock_code",
+        how="left",
+    )
+    merged["industry"] = merged["sector"].where(
+        merged["sector"].notna(), merged["industry"]
+    )
+    return merged.drop(columns=["sector"])
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
     """执行抓取并写入本地数据库。
 
@@ -680,6 +873,12 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         failures += 1
         LOGGER.error("利率抓取失败: %s", exc)
 
+    # 外部参考：Damodaran 行业指标 + FactSet 周报（补充数据，失败不致命）
+    try:
+        _fetch_external_references(client, conn, settings)
+    except Exception as exc:  # noqa: BLE001 - 补充数据不阻断主流程
+        LOGGER.warning("外部参考数据抓取失败: %s", exc)
+
     for index_cfg in selected:
         try:
             if index_cfg.provider == "csindex":
@@ -697,7 +896,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 LOGGER.info(
                     "跳过 %s：provider=%s 尚未实现", index_cfg.name, index_cfg.provider
                 )
-        except (DataSourceError, ValueError, OSError) as exc:
+        except Exception as exc:  # noqa: BLE001 - 单个指数失败不阻断其余指数
             failures += 1
             LOGGER.error("  %s 抓取失败: %s", index_cfg.name, exc)
 
@@ -726,6 +925,11 @@ def _load_analyses(
     db.init_schema(conn)
     try:
         available = set(db.available_daily_indices(conn))
+        industry_metrics = db.load_industry_metrics(conn)
+        if industry_metrics.empty:
+            LOGGER.warning(
+                "本地没有 Damodaran 行业数据（先运行 fetch），行业等效合理 PE 不可用"
+            )
         analyses: list[IndexAnalysis] = []
         for index_cfg in indices:
             if index_cfg.id not in available:
@@ -741,7 +945,14 @@ def _load_analyses(
             holdings = db.load_weights(conn, index_cfg.id)
             try:
                 analysis = analyze_index(
-                    index_cfg, daily, rates, settings, official, total_return, holdings
+                    index_cfg,
+                    daily,
+                    rates,
+                    settings,
+                    official,
+                    total_return,
+                    holdings,
+                    industry_metrics,
                 )
             except ValueError as exc:
                 LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)
@@ -768,9 +979,20 @@ def cmd_report(args: argparse.Namespace) -> int:
     if not analyses:
         LOGGER.error("没有可用数据，请先运行 indexval fetch")
         return 1
+    conn = db.connect(settings.project.db_path)
+    try:
+        external_refs = db.load_external_valuation(conn)
+    finally:
+        conn.close()
     output_dir = Path(args.output_dir).expanduser() if args.output_dir else None
     method = args.method
-    paths = build_report(analyses, settings, output_dir=output_dir, method=method)
+    paths = build_report(
+        analyses,
+        settings,
+        output_dir=output_dir,
+        method=method,
+        external_refs=external_refs,
+    )
     LOGGER.info("报告已生成：%s", paths["summary"])
     for index_id, path in paths["details"].items():
         LOGGER.info("  详情 %s：%s", index_id, path)

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 import duckdb
 import pandas as pd
@@ -124,6 +124,36 @@ CREATE TABLE IF NOT EXISTS index_fundamentals (
     source VARCHAR,
     fetched_at TIMESTAMP,
     PRIMARY KEY (index_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS industry_metrics (
+    universe VARCHAR NOT NULL,
+    industry VARCHAR NOT NULL,
+    n_firms DOUBLE,
+    beta DOUBLE,
+    cost_of_equity DOUBLE,
+    cost_of_capital DOUBLE,
+    growth_pct DOUBLE,
+    updated_at DATE,
+    fetched_at TIMESTAMP,
+    PRIMARY KEY (universe, industry)
+);
+
+CREATE TABLE IF NOT EXISTS external_valuation (
+    source VARCHAR NOT NULL,
+    name VARCHAR NOT NULL,
+    label VARCHAR,
+    value DOUBLE,
+    as_of DATE,
+    fetched_at TIMESTAMP,
+    PRIMARY KEY (source, name)
+);
+
+CREATE TABLE IF NOT EXISTS stock_sector (
+    ticker VARCHAR PRIMARY KEY,
+    sector VARCHAR,
+    industry VARCHAR,
+    fetched_at TIMESTAMP
 );
 """
 
@@ -355,12 +385,19 @@ def upsert_weights(
     _register(conn, "_weights_df", data)
     conn.execute(
         """
-        INSERT OR REPLACE INTO index_weights
+        INSERT INTO index_weights AS t
             (index_id, as_of, stock_code, stock_name, exchange, weight,
              industry, source, fetched_at)
         SELECT index_id, as_of, stock_code, stock_name, exchange, weight,
                industry, source, fetched_at
         FROM _weights_df
+        ON CONFLICT (index_id, as_of, stock_code) DO UPDATE SET
+            stock_name = excluded.stock_name,
+            exchange = excluded.exchange,
+            weight = excluded.weight,
+            industry = COALESCE(excluded.industry, t.industry),
+            source = excluded.source,
+            fetched_at = excluded.fetched_at
         """
     )
     return len(data)
@@ -654,3 +691,233 @@ def available_daily_indices(conn: duckdb.DuckDBPyConnection) -> list[str]:
         "SELECT DISTINCT index_id FROM index_daily ORDER BY index_id"
     ).df()
     return frame["index_id"].astype(str).tolist()
+
+
+def upsert_industry_metrics(
+    conn: duckdb.DuckDBPyConnection,
+    frame: pd.DataFrame,
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新 Damodaran 行业指标（股权成本、增速等）。
+
+    Args:
+        conn: DuckDB 连接。
+        frame: 至少包含 universe、industry 列；可选 n_firms、beta、
+            cost_of_equity、cost_of_capital、growth_pct、updated_at。
+            数值以百分数存储（如 9.35 表示 9.35%）。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if frame.empty:
+        return 0
+    data = pd.DataFrame(
+        {
+            "universe": frame["universe"].astype(str),
+            "industry": frame["industry"].astype(str),
+            "n_firms": pd.to_numeric(frame.get("n_firms"), errors="coerce"),
+            "beta": pd.to_numeric(frame.get("beta"), errors="coerce"),
+            "cost_of_equity": pd.to_numeric(frame.get("cost_of_equity"), errors="coerce"),
+            "cost_of_capital": pd.to_numeric(frame.get("cost_of_capital"), errors="coerce"),
+            "growth_pct": pd.to_numeric(frame.get("growth_pct"), errors="coerce"),
+            "updated_at": pd.to_datetime(frame.get("updated_at"), errors="coerce").dt.date,
+            "fetched_at": fetched_at or datetime.now(),
+        }
+    ).dropna(subset=["universe", "industry"])
+    _register(conn, "_industry_metrics_df", data)
+    conn.execute(
+        """
+        INSERT INTO industry_metrics AS t
+            (universe, industry, n_firms, beta, cost_of_equity,
+             cost_of_capital, growth_pct, updated_at, fetched_at)
+        SELECT universe, industry, n_firms, beta, cost_of_equity,
+               cost_of_capital, growth_pct, updated_at, fetched_at
+        FROM _industry_metrics_df
+        ON CONFLICT (universe, industry) DO UPDATE SET
+            n_firms = COALESCE(excluded.n_firms, t.n_firms),
+            beta = COALESCE(excluded.beta, t.beta),
+            cost_of_equity = COALESCE(excluded.cost_of_equity, t.cost_of_equity),
+            cost_of_capital = COALESCE(excluded.cost_of_capital, t.cost_of_capital),
+            growth_pct = COALESCE(excluded.growth_pct, t.growth_pct),
+            updated_at = COALESCE(excluded.updated_at, t.updated_at),
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_industry_metrics(
+    conn: duckdb.DuckDBPyConnection,
+    universe: str | None = None,
+) -> pd.DataFrame:
+    """读取 Damodaran 行业指标。
+
+    Args:
+        conn: DuckDB 连接。
+        universe: 可选过滤（us | emerging）；None 返回全部。
+
+    Returns:
+        DataFrame，列：universe、industry、n_firms、beta、cost_of_equity、
+        cost_of_capital、growth_pct、updated_at。
+    """
+    sql = (
+        "SELECT universe, industry, n_firms, beta, cost_of_equity, "
+        "cost_of_capital, growth_pct, updated_at FROM industry_metrics"
+    )
+    params: list[Any] = []
+    if universe:
+        sql += " WHERE universe = ?"
+        params.append(str(universe))
+    sql += " ORDER BY universe, industry"
+    frame = conn.execute(sql, params).df()
+    if not frame.empty:
+        frame["updated_at"] = pd.to_datetime(frame["updated_at"], errors="coerce")
+    return frame
+
+
+def upsert_external_valuation(
+    conn: duckdb.DuckDBPyConnection,
+    rows: Sequence[Mapping[str, Any]],
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新外部估值参考（如 FactSet 周报的 forward P/E）。
+
+    Args:
+        conn: DuckDB 连接。
+        rows: 字典列表，每项包含 source、name、value，可选 label、as_of。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if not rows:
+        return 0
+    data = pd.DataFrame(
+        [
+            {
+                "source": str(row["source"]),
+                "name": str(row["name"]),
+                "label": str(row.get("label") or row["name"]),
+                "value": pd.to_numeric(row.get("value"), errors="coerce"),
+                "as_of": pd.to_datetime(row.get("as_of"), errors="coerce").date(),
+                "fetched_at": fetched_at or datetime.now(),
+            }
+            for row in rows
+        ]
+    ).dropna(subset=["source", "name", "value"])
+    if data.empty:
+        return 0
+    _register(conn, "_external_valuation_df", data)
+    conn.execute(
+        """
+        INSERT INTO external_valuation AS t
+            (source, name, label, value, as_of, fetched_at)
+        SELECT source, name, label, value, as_of, fetched_at
+        FROM _external_valuation_df
+        ON CONFLICT (source, name) DO UPDATE SET
+            label = excluded.label,
+            value = excluded.value,
+            as_of = COALESCE(excluded.as_of, t.as_of),
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_external_valuation(
+    conn: duckdb.DuckDBPyConnection,
+    source: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """读取外部估值参考。
+
+    Args:
+        conn: DuckDB 连接。
+        source: 可选过滤（如 factset）；None 返回全部。
+
+    Returns:
+        以 name 为键的字典，值为 {label, value, as_of, source, fetched_at}。
+    """
+    sql = (
+        "SELECT source, name, label, value, as_of, fetched_at "
+        "FROM external_valuation"
+    )
+    params: list[Any] = []
+    if source:
+        sql += " WHERE source = ?"
+        params.append(str(source))
+    result: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(sql, params).fetchall():
+        result[str(row[1])] = {
+            "source": str(row[0]),
+            "name": str(row[1]),
+            "label": str(row[2]),
+            "value": row[3],
+            "as_of": pd.Timestamp(row[4]).date() if row[4] is not None else None,
+            "fetched_at": row[5],
+        }
+    return result
+
+
+def upsert_stock_sectors(
+    conn: duckdb.DuckDBPyConnection,
+    frame: pd.DataFrame,
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新个股行业（Nasdaq summary 的 Sector/Industry 字段）。
+
+    Args:
+        conn: DuckDB 连接。
+        frame: 列：ticker、sector、industry。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if frame.empty:
+        return 0
+    data = pd.DataFrame(
+        {
+            "ticker": frame["ticker"].astype(str).str.upper(),
+            "sector": frame["sector"].astype(str),
+            "industry": frame["industry"].astype(str),
+            "fetched_at": fetched_at or datetime.now(),
+        }
+    ).dropna(subset=["ticker"])
+    data = data.drop_duplicates(subset=["ticker"], keep="last")
+    _register(conn, "_stock_sector_df", data)
+    conn.execute(
+        """
+        INSERT INTO stock_sector AS t (ticker, sector, industry, fetched_at)
+        SELECT ticker, sector, industry, fetched_at FROM _stock_sector_df
+        ON CONFLICT (ticker) DO UPDATE SET
+            sector = excluded.sector,
+            industry = excluded.industry,
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_stock_sectors(
+    conn: duckdb.DuckDBPyConnection,
+    tickers: Sequence[str],
+) -> pd.DataFrame:
+    """读取已缓存的个股行业。
+
+    Args:
+        conn: DuckDB 连接。
+        tickers: 股票代码列表。
+
+    Returns:
+        DataFrame，列：ticker、sector、industry。
+    """
+    if not tickers:
+        return pd.DataFrame(columns=["ticker", "sector", "industry"])
+    placeholders = ",".join("?" for _ in tickers)
+    frame = conn.execute(
+        f"SELECT ticker, sector, industry FROM stock_sector "
+        f"WHERE ticker IN ({placeholders})",
+        [str(t).upper() for t in tickers],
+    ).df()
+    return frame

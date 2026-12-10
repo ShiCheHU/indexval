@@ -181,6 +181,13 @@ Money/
 | `sentiment.window_days` | `30` | 市场温度/恐慌度的近期窗口（交易日） |
 | `sentiment.baseline_years` | `3` | 市场温度分位的历史回看年数 |
 | `sentiment.min_observations` | `120` | 成交额/成交量不足该天数时显示“—” |
+| `industry.damodaran.default_universe` | `emerging` | 行业合理 PE 的 Damodaran 口径；美国指数用 `us` |
+| `industry.damodaran.min_spread_pct` | `2.5` | Gordon 模型最低 r−g 差（百分点），防止合理 PE 爆炸 |
+| `industry.damodaran.growth_min_pct` / `growth_max_pct` | `0` / `5` | 行业增速截断区间（%，永续模型）；负增速按 0、超过 5% 按 5% 计 |
+| `industry.damodaran.fallback_to_index_growth` | `true` | 行业增速缺失时回退到指数级 g |
+| `industry.damodaran.emerging_uses_index_growth` | `true` | 新兴市场统一用指数级 g（Damodaran 无新兴行业增速） |
+| `industry.damodaran.use_for_conclusion` | `true` | 行业覆盖率达标时用等效合理 PE 出“结论”（否则用原格雷厄姆公式） |
+| `industry.label_map` | 见文件 | 本项目行业标签 → Damodaran 行业名（HSI/国证/Nasdaq ICB/东方财富） |
 | `report.conclusion_bands` | 见文件 | 格雷厄姆边际/分位的结论阈值 |
 | `schedule` | 20:30 | 供 cron/launchd 参考，不影响计算 |
 
@@ -321,6 +328,22 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 - **低利率下的典型现象**：沪深300 在 2013-06 至 2026-12 的 3271 个有效交易日里，合理 PE 高于当前 PE 的比例约 **99.8%**；只有 2018-01-29 至 2018-02-06 的 6 个交易日例外。原因是当前 Y 约 1.54%、g 被截断到 0，合理 PE 约 24.3，而当前 PE 约 13.1。这不是“指数一定涨 86%”，而是公式对低利率高度敏感；所以主结论仍应按 `valuation.method` 选择，或参考 PE/PB 分位。
 - **高增长指数的敏感性**：纳斯达克100 的 5 年隐含盈利 CAGR 约 16.5%，被 `growth_max_pct` 截到 15%，合理 PE 约 33.8，当前 PE 约 25.0 → Graham 显示“显著低估”；标普500 的 g 约 11.7%，合理 PE 约 28.1，当前 PE 约 22.4 → “低估”。如果改用综合温度，两者分别约 46/47 → “合理”。这不是算错，而是 Graham 对高增长假设和 `2g` 乘数非常敏感；不认同高增长可以支撑高 PE 时，应看综合温度或 PE/PB 分位。
 
+### 5.7.1 行业等效合理 PE（Damodaran）
+
+格雷厄姆公式的 `8.5` 和 `2g` 是全市场口径；不同行业的无增长基准 PE 和增速都不同。本项目用 **Damodaran（NYU Stern）公开发布的行业数据**合成“等效合理 PE”：
+
+```text
+行业合理 PE = (1 + g) / (r − g)          （Gordon 模型）
+指数等效合理 PE = Σ 行业合理 PE × 行业权重   （按成分股权重近似）
+```
+
+- `r`：Damodaran 行业股权成本（每年 1 月更新）。美国指数用 `us` 口径，中国/香港用 `emerging` 口径（含国家风险溢价）。
+- `g`：美国口径用 Damodaran 行业基本面增速（ROE × 留存率）；新兴市场口径统一用指数级 g（Damodaran 不发布新兴行业增速，用美国行业增速套中国/香港会失真，可在 `emerging_uses_index_growth` 关闭）。增速截断到 `growth_min_pct`–`growth_max_pct`（默认 0–5%）：Gordon 是永续模型，长期增速不应超过名义 GDP 增长，负增速按 0 计。
+- **保护参数**：`g` 被限制在 `r − min_spread_pct`（默认 2.5pp）以下，防止 r≈g 时合理 PE 爆炸；结果同时受 `graham.max_fair_pe`（默认 60）上限约束。
+- **覆盖率门槛**：有行业标签且可映射的权重占总权重 ≥ `industry.min_sector_coverage`（默认 80%）才输出；不足时回退到原格雷厄姆公式并在数据提示中说明。
+- **口径说明**：行业标签来自各数据源（HSI 行业、国证行业、Nasdaq ICB、东方财富行业），映射到最接近的 Damodaran 行业是近似值（`industry.label_map` 可调）；权重用市值权重近似（精确口径需要行业盈利）。创业板因只有前十大权重（覆盖约 48%）暂不输出。
+- 当 `industry.damodaran.use_for_conclusion: true` 且覆盖率达标时，“结论”列基于等效合理 PE 的安全边际（`等效合理PE / PE − 1`）分档，分档阈值与格雷厄姆一致；详情页“参数与口径”会注明结论依据。
+
 ### 5.8 综合估值温度（composite）
 
 > 注意：这里的“估值温度”是估值维度，只在详情页显示。汇总表的“市场温度”是成交活跃度，定义见 5.11，两者不要混淆。
@@ -452,7 +475,9 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 
 **持仓权重**：详情页新增持仓表，列出代码、名称、权重和合计；A 股为中证当前权重，创业板为国证前十大权重，标普500 为 SPY 持仓，纳指100 为 QQQ 持仓，恒生科技为 HSI factsheet 成份股权重。
 
-**行业占比**：详情页新增行业占比表，按成分股权重聚合；A 股用东方财富行业分类，创业板用国证行业，恒生科技用 HSI 行业分类。A 股行业分类依赖东方财富接口，被限流时会暂时缺失，下次抓取自动补齐。
+**行业占比**：详情页新增行业占比表，按成分股权重聚合；A 股用东方财富行业分类，创业板用国证行业，恒生科技用 HSI 行业分类，美股用 Nasdaq ICB 行业。A 股行业分类依赖东方财富接口，被限流时会暂时缺失，下次抓取自动补齐。行业合理 PE 可用时，表格增加“合理PE/股权成本r/增速g”三列（口径见 5.7.1），未映射或缺数据的行业单独标注。
+
+**外部参考（标普500）**：详情页新增 FactSet Earnings Insight 周报对照块——标普500 forward/trailing 12 个月 P/E 及其 5 年/10 年均值、分析师日历年度盈利/营收增速预期、下一日历年自下而上 EPS 预期，与本项目 PE-TTM、Graham g 并列对照。报告每周五更新，抓取最近一期，取不到时该块不显示。
 
 ---
 
@@ -514,6 +539,9 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 | 标普500 持仓 | SPDR SPY 官网 Excel | 已接入 |
 | 创业板持仓 | 国证 sample-detail | 已接入（仅前十大权重） |
 | 恒生科技持仓 | HSI factsheet PDF | 已接入（30 只成份股权重） |
+| Damodaran 行业股权成本/增速 | NYU Stern `wacc.xls` / `waccemerg.xls` / `fundgr.xls` | 已接入（行业等效合理 PE，每年 1 月更新） |
+| 美股个股行业（ICB） | Nasdaq 个股 summary（Sector/Industry 字段，本地缓存） | 已接入（SPY/QQQ 持仓行业占比与等效合理 PE） |
+| FactSet Earnings Insight 周报 | advantage.factset.com 免费 PDF（每周五） | 已接入（标普500 forward/trailing P/E、盈利预期对照） |
 | 申万行业分类/行业估值 | 申万/巨潮 | 待接入 |
 
 免费接口可能变更；抓取失败会记日志并继续其他指数。建议定期运行：
@@ -533,7 +561,7 @@ cd Money
 pytest -q
 ```
 
-当前 **76 个测试**，覆盖：估值聚合、格雷厄姆、分位、增速、行业修正、风险、市场温度/恐慌度、评分、配置、适配器解析（中证/蛋卷/国证/Nasdaq/HSI/东方财富）、流水线、HTML 生成、DuckDB 读写与周频估值合并。
+当前 **116 个测试**，覆盖：估值聚合、格雷厄姆、分位、增速、行业修正（含等效合理 PE）、风险、市场温度/恐慌度、评分、配置、适配器解析（中证/蛋卷/国证/Nasdaq/HSI/东方财富/Damodaran/FactSet）、流水线、HTML 生成、DuckDB 读写与周频估值合并。
 
 ### 数据源可用性探测（联网）
 
@@ -565,7 +593,7 @@ python test/probe_data_sources.py
 4. **标普500 价格用 SPY 代理**：SPX 不在 Nasdaq 免费历史接口；PE/ERP/格雷厄姆仍用指数估值。SPY 含少量费用与分红差异，风险指标参考使用。
 5. **恒生科技价格历史约 5 年**：HSI `valueHistoryPub` 只返回约 5 年；PE 历史可到 2020-07。指数 2026-12-07 成分由 30 扩至 50，历史可比性需注意。
 6. **历史成分/权重尚未重建**：当前抓取的是中证“当前”权重文件；真正的时点成分股估值仍是后续工作。
-7. **行业修正未接入**：`compute/industry.py` 已实现三种方法并有测试，但申万行业分类/行业估值数据尚未入库。
+7. **行业修正部分接入**：行业等效合理 PE（Damodaran Gordon 合成）已上线；行业中性分位、构成不变历史分位仍需申万/行业历史估值数据（待接入）。行业标签→Damodaran 行业的映射是近似值，权重用市值权重近似。
 8. **蛋卷是非官方源**：免费、无需 key，但可能有延迟或口径变化；关键结论建议与中证/官方数据交叉核对。
 9. **格雷厄姆的低利率敏感性**：Y 越低，合理 PE 越高；当前 A 股 10Y 约 1.55%，会让格雷厄姆绝对安全边际普遍偏乐观。可把 `graham.conclusion_mode` 改为 `percentile`，或改用 `--method composite`。
 10. **“中证A800”不是官方指数**：本项目按中证800 配置；若你指的是中证A500，请改配置代码。
@@ -573,6 +601,8 @@ python test/probe_data_sources.py
 12. **美股/港股 ROE 是蛋卷口径**：来自 `PB/PE` 推导，可能与官方指数口径差异较大（例如纳指100 蛋卷约 31%，Nasdaq 官方 2026Q2 约 24%）。它只展示、不进入温度；需要官方口径时后续接 Nasdaq/S&P 官方 fundamentals。
 13. **市场温度/恐慌度是成交量代理**：用成交额/成交量近似活跃度和买卖压力，不是逐笔资金流；恒生科技用 513180 ETF、纳指用 QQQ ETF 成交量代理。窗口默认 30 日，可在 `sentiment` 配置。
 14. **结论口径可能分歧**：汇总表“结论”按 `valuation.method`（默认 Graham 绝对口径）；下方小字是 PE 分位口径。恒生科技 Graham 偏高、PE 分位低估，这是两套方法的分歧，不是数据错误。
+15. **行业等效合理 PE 的覆盖限制**：A 股行业标签依赖东方财富接口（限流期间缺失）；创业板仅前十大权重（覆盖约 48%，低于 80% 门槛不输出）；美股个股行业首次抓取需逐票请求 Nasdaq（约 600 次，本地缓存后仅增量）。
+16. **FactSet 周报只解析指数级指标**：行业级 forward P/E 在周报中只出现在文字叙述（不全），暂不解析；行业对照请用本项目的行业合理 PE。
 
 ### 路线图
 
@@ -609,9 +639,9 @@ python test/probe_data_sources.py
 | 来源 | 覆盖 | 内容 | 获取方式 |
 |---|---|---|---|
 | J.P. Morgan Guide to the Markets | 美股/全球 | 标普500 forward P/E（2026Q4 约 19.0x）、CAPE、利润率、行业估值 | 官网免费 PDF，季度更新 |
-| FactSet Earnings Insight | 美股 | 标普500 forward P/E（约 19.6–22x）、盈利预期、行业倍数 | advantage.factset.com 免费周报 PDF |
+| FactSet Earnings Insight | 美股 | 标普500 forward P/E、trailing P/E、盈利预期 | advantage.factset.com 免费周报 PDF；**已接入**（标普500 详情页对照） |
 | Yardeni Research | 美股/全球 | Forward P/E、Fed 模型（盈利收益率 vs 国债）、ERP | yardeni.com 部分免费图表/archive PDF |
-| Damodaran (NYU) | 全球分行业 | 行业股权成本、WACC、ROE、隐含 ERP（2026-01 已更新） | stern.nyu.edu 免费 Excel |
+| Damodaran (NYU) | 全球分行业 | 行业股权成本、WACC、ROE、隐含 ERP（2026-01 已更新） | stern.nyu.edu 免费 Excel；**已接入**（行业等效合理 PE，见 5.7.1） |
 | Shiller CAPE | 美股 | 标普500 CAPE 长期序列 | econ.yale.edu/~shiller/data/ie_data.xls |
 | 韭圈儿（funddb.cn） | A 股/港股/全球 | 指数 PE/PB/股息率及分位 | 网页免费 |
 | 且慢估值（qieman.com/idx-eval） | A 股 | 每日指数温度 | 网页免费 |

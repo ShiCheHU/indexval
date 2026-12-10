@@ -99,3 +99,72 @@ def test_index_daily_volume_roundtrip(tmp_path) -> None:
     assert loaded["volume"].tolist() == pytest.approx([1.0e8, 1.2e8])
     assert loaded["turnover"].tolist() == pytest.approx([5.0e9, 6.0e9])
     conn.close()
+
+
+def test_industry_metrics_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_industry_metrics.duckdb")
+    db.init_schema(conn)
+    frame = pd.DataFrame(
+        {
+            "universe": ["us", "emerging"],
+            "industry": ["Banks (Regional)", "Software (Internet)"],
+            "n_firms": [100.0, 50.0],
+            "beta": [0.6, 1.4],
+            "cost_of_equity": [5.7, 13.3],
+            "cost_of_capital": [5.0, 12.2],
+            "growth_pct": [6.2, -1.5],
+            "updated_at": [pd.Timestamp("2026-01-05"), pd.Timestamp("2026-01-05")],
+        }
+    )
+    assert db.upsert_industry_metrics(conn, frame) == 2
+    loaded = db.load_industry_metrics(conn)
+    assert len(loaded) == 2
+    values = {
+        row["universe"]: row["cost_of_equity"] for _, row in loaded.iterrows()
+    }
+    assert values["us"] == pytest.approx(5.7)
+    assert values["emerging"] == pytest.approx(13.3)
+    # 重复写入覆盖而不是新增
+    db.upsert_industry_metrics(conn, frame.head(1).assign(cost_of_equity=[6.0]))
+    loaded = db.load_industry_metrics(conn, universe="us")
+    assert len(loaded) == 1
+    assert loaded["cost_of_equity"].iloc[0] == pytest.approx(6.0)
+    conn.close()
+
+
+def test_external_valuation_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_external.duckdb")
+    db.init_schema(conn)
+    rows = [
+        {
+            "source": "factset",
+            "name": "sp500_forward_pe",
+            "label": "标普500 未来12个月PE",
+            "value": 17.5,
+            "as_of": pd.Timestamp("2026-12-04").date(),
+        }
+    ]
+    assert db.upsert_external_valuation(conn, rows) == 1
+    loaded = db.load_external_valuation(conn, source="factset")
+    assert loaded["sp500_forward_pe"]["value"] == pytest.approx(17.5)
+    assert loaded["sp500_forward_pe"]["as_of"] == pd.Timestamp("2026-12-04").date()
+    assert db.load_external_valuation(conn, source="other") == {}
+    conn.close()
+
+
+def test_stock_sector_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_stock_sector.duckdb")
+    db.init_schema(conn)
+    frame = pd.DataFrame(
+        {
+            "ticker": ["aapl", "msft"],
+            "sector": ["Technology", "Technology"],
+            "industry": ["Computer Manufacturing", "Software"],
+        }
+    )
+    assert db.upsert_stock_sectors(conn, frame) == 2
+    loaded = db.load_stock_sectors(conn, ["AAPL", "NVDA"])
+    assert len(loaded) == 1
+    assert loaded["ticker"].iloc[0] == "AAPL"
+    assert loaded["sector"].iloc[0] == "Technology"
+    conn.close()

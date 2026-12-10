@@ -192,6 +192,16 @@ class IndustrySettings:
         "graham_sector_growth",
     )
     min_sector_coverage: float = 0.8
+    # Damodaran 行业合理 PE（等效合理 PE）
+    damodaran_default_universe: str = "emerging"  # 非美市场默认
+    damodaran_us_markets: tuple[str, ...] = ("US",)  # 这些市场用 us 口径
+    damodaran_min_spread_pct: float = 2.5  # Gordon 模型最低 r-g 差（百分点）
+    damodaran_growth_min_pct: float = 0.0  # 行业增速下限（%）
+    damodaran_growth_max_pct: float = 5.0  # 行业增速上限（%，永续模型）
+    damodaran_fallback_to_index_growth: bool = True  # 行业增速缺失时用指数级 g
+    damodaran_emerging_uses_index_growth: bool = True  # 新兴市场统一用指数级 g
+    damodaran_use_for_conclusion: bool = True  # 覆盖率达标时优先用于结论
+    label_map: Mapping[str, str | list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -433,13 +443,46 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
     )
     if not isinstance(methods, list) or not methods:
         raise ConfigError("industry.methods 必须是非空列表")
+    damodaran_raw = industry_raw.get("damodaran", {}) or {}
+    label_map_raw = industry_raw.get("label_map", {}) or {}
+    if not isinstance(label_map_raw, Mapping):
+        raise ConfigError("industry.label_map 必须是映射")
+    label_map: dict[str, str | list[str]] = {}
+    for key, value in label_map_raw.items():
+        if isinstance(value, list):
+            label_map[str(key)] = [str(v) for v in value]
+        else:
+            label_map[str(key)] = str(value)
     industry = IndustrySettings(
         classification=str(industry_raw.get("classification", "sw_l1")),
         methods=tuple(str(m) for m in methods),
         min_sector_coverage=float(industry_raw.get("min_sector_coverage", 0.8)),
+        damodaran_default_universe=str(
+            damodaran_raw.get("default_universe", "emerging")
+        ),
+        damodaran_us_markets=tuple(
+            str(m) for m in damodaran_raw.get("us_markets", ["US"])
+        ),
+        damodaran_min_spread_pct=float(damodaran_raw.get("min_spread_pct", 2.5)),
+        damodaran_growth_min_pct=float(damodaran_raw.get("growth_min_pct", 0.0)),
+        damodaran_growth_max_pct=float(damodaran_raw.get("growth_max_pct", 5.0)),
+        damodaran_fallback_to_index_growth=bool(
+            damodaran_raw.get("fallback_to_index_growth", True)
+        ),
+        damodaran_emerging_uses_index_growth=bool(
+            damodaran_raw.get("emerging_uses_index_growth", True)
+        ),
+        damodaran_use_for_conclusion=bool(
+            damodaran_raw.get("use_for_conclusion", True)
+        ),
+        label_map=label_map,
     )
     if not 0 < industry.min_sector_coverage <= 1:
         raise ConfigError("industry.min_sector_coverage 必须在 (0, 1] 内")
+    if industry.damodaran_min_spread_pct <= 0:
+        raise ConfigError("industry.damodaran.min_spread_pct 必须为正数")
+    if industry.damodaran_default_universe not in {"us", "emerging"}:
+        raise ConfigError("industry.damodaran.default_universe 只能是 us 或 emerging")
 
     score_raw = _section(data, "score")
     weights_raw = score_raw.get("weights", {}) or {}

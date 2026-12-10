@@ -87,3 +87,22 @@ def test_select_indices() -> None:
     sp500 = select_indices(indices, ids=["sp500"])
     assert sp500[0].id == "sp500"
     assert select_indices(indices, ids=["sp500"], include_disabled=True)[0].id == "sp500"
+
+
+def test_industry_damodaran_settings() -> None:
+    settings = load_settings()
+    industry = settings.industry
+    assert industry.damodaran_default_universe == "emerging"
+    assert industry.damodaran_us_markets == ("US",)
+    assert industry.damodaran_min_spread_pct == 2.5
+    assert industry.damodaran_fallback_to_index_growth is True
+    assert industry.damodaran_use_for_conclusion is True
+    # 单字符串与列表两种映射形式
+    assert industry.label_map["银行"] == "Banks (Regional)"
+    assert isinstance(industry.label_map["金融業"], list)
+    assert industry.label_map["Technology"] == [
+        "Semiconductor",
+        "Software (System & Application)",
+        "Computers/Peripherals",
+    ]
+    assert industry.label_map["資訊科技業"] == "Software (Internet)"

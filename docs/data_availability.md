@@ -25,6 +25,11 @@
 | SPY 持仓 Excel | PASS | SSGA 官网 holdings-daily-us-en-spy.xlsx，约 505 只、权重合计约 99.9% |
 | HSI factsheet PDF | PASS | 恒生科技 factsheet 可解析 30 只成份股权重（合计 99.99%） |
 | 中证 000688/000906/931069 | PASS | 科创50、中证800、中金优选300 的 index-perf 与 indicator 均可用 |
+| Damodaran 行业数据（NYU Stern） | PASS | `wacc.xls`（美国）/`waccemerg.xls`（新兴市场）各 96 个行业、更新于 2026-01-05；`fundgr.xls` 提供行业基本面增速；用于行业等效合理 PE |
+| FactSet Earnings Insight 周报 | PASS | advantage.factset.com 免费 PDF（文件名 `EarningsInsight_MMDDYY.pdf`，周五日期，感恩节周不发）；可解析 forward/trailing 12M P/E 及 5/10 年均值、CY 盈利/营收增速预期、bottom-up EPS |
+| Nasdaq 个股 summary（行业） | PASS | `api.nasdaq.com/api/quote/{ticker}/summary` 返回 ICB 的 Sector/Industry（如 AAPL → Technology / Computer Manufacturing）；用于美股持仓行业占比，逐票请求 + 本地缓存 |
+| 标普官方行业权重导出 | BLOCKED | spglobal.com `idsexport/file.xls` 返回 403（反爬）；SPY 持仓 Excel 的 Sector 列为空；故美股行业用 Nasdaq 个股 summary 聚合 |
+| 东方财富 push2（个股行业/成交量） | WARN | 2026-12-10 仍对本机限流（RemoteDisconnected）；A 股行业分类暂时缺失，代码已就绪，解封后自动补齐 |
 
 ## ROE 口径差异（美股/港股）
 

@@ -165,6 +165,33 @@ class HttpClient:
         )
         return response.content
 
+    def get_text(
+        self,
+        url: str,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+        encoding: str = "utf-8",
+    ) -> str:
+        """GET 并返回文本内容（用于非 JSON 行情接口）。
+
+        Args:
+            url: 请求地址。
+            params: 查询参数。
+            headers: 本次请求附加的请求头（如 Referer）。
+            encoding: 响应解码编码。
+
+        Returns:
+            响应文本。
+
+        Raises:
+            DataSourceError: 请求失败。
+        """
+        response = self._request(
+            "GET", url, params=dict(params or {}), headers=dict(headers or {})
+        )
+        response.encoding = encoding
+        return response.text
+
     def post_json(
         self,
         url: str,

@@ -96,6 +96,64 @@ def parse_nasdaq_history(payload: Mapping[str, Any]) -> pd.DataFrame:
     return frame.reset_index(drop=True)[HISTORY_COLUMNS]
 
 
+def parse_nasdaq_screener(payload: Mapping[str, Any]) -> pd.DataFrame:
+    """解析 Nasdaq 股票筛选器（全美股票 + 行业）。
+
+    Args:
+        payload: 接口返回 JSON，data.rows 每行含 symbol/sector/industry。
+
+    Returns:
+        DataFrame，列：ticker、sector、industry（sector 为 GICS 风格，
+        如 Technology / Finance / Consumer Discretionary）。
+
+    Raises:
+        DataSourceError: 结构异常。
+    """
+    if not isinstance(payload, Mapping):
+        raise DataSourceError("Nasdaq screener 返回不是映射")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise DataSourceError("Nasdaq screener 没有 data")
+    rows = data.get("rows") or []
+    if not isinstance(rows, list) or not rows:
+        raise DataSourceError("Nasdaq screener rows 为空")
+    frame = pd.DataFrame(
+        [
+            {
+                "ticker": str(row.get("symbol") or "").strip().upper(),
+                "sector": str(row.get("sector") or "").strip(),
+                "industry": str(row.get("industry") or "").strip(),
+            }
+            for row in rows
+            if isinstance(row, Mapping) and row.get("symbol")
+        ]
+    )
+    return frame.drop_duplicates(subset=["ticker"], keep="last").reset_index(drop=True)
+
+
+def fetch_nasdaq_screener(client: HttpClient) -> pd.DataFrame:
+    """抓取 Nasdaq 全美股票筛选器（一次返回全部美股 + GICS 行业）。
+
+    Args:
+        client: HTTP 客户端。
+
+    Returns:
+        DataFrame，列：ticker、sector、industry。
+
+    Raises:
+        DataSourceError: 请求或解析失败。
+    """
+    payload = client.get_json(
+        "https://api.nasdaq.com/api/screener/stocks",
+        params={"tableonly": "true", "limit": "25", "offset": "0", "download": "true"},
+        headers={
+            "Accept": "application/json, text/plain, */*",
+            "Referer": "https://www.nasdaq.com/",
+        },
+    )
+    return parse_nasdaq_screener(payload)
+
+
 def fetch_nasdaq_history(
     client: HttpClient,
     symbol: str,

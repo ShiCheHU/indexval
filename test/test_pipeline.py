@@ -167,3 +167,157 @@ def test_rate_missing_on_latest_date_uses_previous(settings, indices) -> None:
     assert analysis.latest["date"] == pd.Timestamp("2026-12-01")
     assert analysis.latest["bond_yield_pct"] == pytest.approx(2.5)
     assert analysis.latest["erp"] is not None
+
+
+def test_sector_fair_pe_in_pipeline(settings, indices) -> None:
+    daily = _synthetic_daily("2010-01-01", "2026-11-30")
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    holdings = pd.DataFrame(
+        {
+            "stock_code": ["A", "B"],
+            "stock_name": ["甲", "乙"],
+            "exchange": ["CN", "CN"],
+            "weight": [40.0, 60.0],
+            "industry": ["银行", "银行"],
+        }
+    )
+    metrics = pd.DataFrame(
+        {
+            "universe": ["emerging"],
+            "industry": ["Banks (Regional)"],
+            "cost_of_equity": [8.0],
+            "growth_pct": [6.0],
+            "updated_at": [pd.Timestamp("2026-01-05")],
+        }
+    )
+    from dataclasses import replace as _replace
+    settings_us_growth = _replace(
+        settings,
+        industry=_replace(
+            settings.industry, damodaran_emerging_uses_index_growth=False
+        ),
+    )
+    analysis = analyze_index(
+        indices["csi300"], daily, rates, settings_us_growth,
+        holdings=holdings, industry_metrics=metrics,
+    )
+    latest = analysis.latest
+    # 银行 r=8 g=6 -> g 截断到 5 -> 1.05/0.03 = 35.0
+    assert latest["sector_fair_pe"] == pytest.approx(35.0, abs=0.1)
+    assert latest["sector_fair_pe_coverage"] == pytest.approx(1.0)
+    assert latest["sector_margin_pct"] is not None
+    assert latest["conclusion_basis"] == "sector_fair_pe"
+    assert latest["sector_metrics_updated_at"] == pd.Timestamp("2026-01-05").date()
+    assert latest["sector_fair_pe_rows"][0]["label"] == "银行"
+
+
+def test_sector_fair_pe_uses_index_growth_for_emerging(settings, indices) -> None:
+    """新兴市场默认统一用指数级 g，而不是美国行业增速。"""
+    daily = _synthetic_daily("2010-01-01", "2026-11-30")
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    holdings = pd.DataFrame(
+        {
+            "stock_code": ["A"],
+            "stock_name": ["甲"],
+            "exchange": ["CN"],
+            "weight": [100.0],
+            "industry": ["银行"],
+        }
+    )
+    metrics = pd.DataFrame(
+        {
+            "universe": ["emerging"],
+            "industry": ["Banks (Regional)"],
+            "cost_of_equity": [8.0],
+            "growth_pct": [6.0],
+        }
+    )
+    analysis = analyze_index(
+        indices["csi300"], daily, rates, settings,
+        holdings=holdings, industry_metrics=metrics,
+    )
+    row = analysis.latest["sector_fair_pe_rows"][0]
+    index_g = analysis.latest["growth_pct"]
+    assert row["growth_pct"] == pytest.approx(index_g)
+    # 用行业增速 6 时应为 35；用指数级 g 时结果不同，验证确实换了 g
+    assert row["fair_pe"] != pytest.approx(35.0, abs=0.05)
+
+
+def test_sector_fair_pe_absent_without_data(settings, indices) -> None:
+    daily = _synthetic_daily("2010-01-01", "2026-11-30")
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    analysis = analyze_index(indices["csi300"], daily, rates, settings)
+    assert analysis.latest["sector_fair_pe"] is None
+    assert analysis.latest["conclusion_basis"] == "graham"
+    assert any("Damodaran" in w for w in analysis.warnings)
+
+
+def test_sector_fair_pe_coverage_blocks_conclusion(settings, indices) -> None:
+    daily = _synthetic_daily("2010-01-01", "2026-11-30")
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    holdings = pd.DataFrame(
+        {
+            "stock_code": ["A", "B"],
+            "stock_name": ["甲", "乙"],
+            "exchange": ["CN", "CN"],
+            "weight": [40.0, 60.0],
+            "industry": ["银行", "未知行业"],
+        }
+    )
+    metrics = pd.DataFrame(
+        {
+            "universe": ["emerging"],
+            "industry": ["Banks (Regional)"],
+            "cost_of_equity": [8.0],
+            "growth_pct": [6.0],
+        }
+    )
+    analysis = analyze_index(
+        indices["csi300"], daily, rates, settings,
+        holdings=holdings, industry_metrics=metrics,
+    )
+    assert analysis.latest["sector_fair_pe"] is None  # 覆盖率 40% < 80%
+    assert analysis.latest["conclusion_basis"] == "graham"
+
+
+def test_sector_fair_pe_skipped_for_cni_partial_holdings(settings, indices) -> None:
+    """国证前十大权重（部分覆盖）不输出行业合理 PE，避免覆盖率虚高。"""
+    daily = _synthetic_daily("2010-01-01", "2026-11-30")
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    holdings = pd.DataFrame(
+        {
+            "stock_code": ["A", "B"],
+            "stock_name": ["甲", "乙"],
+            "exchange": ["CN", "CN"],
+            "weight": [40.0, 60.0],
+            "industry": ["工业", "工业"],
+            "source": ["cni", "cni"],
+        }
+    )
+    metrics = pd.DataFrame(
+        {
+            "universe": ["emerging"],
+            "industry": ["Machinery"],
+            "cost_of_equity": [9.0],
+            "growth_pct": [5.0],
+        }
+    )
+    analysis = analyze_index(
+        indices["chinext"], daily, rates, settings,
+        holdings=holdings, industry_metrics=metrics,
+    )
+    assert analysis.latest["sector_fair_pe"] is None
+    assert analysis.latest["conclusion_basis"] == "graham"
+    assert any("前十大" in w for w in analysis.warnings)
+
+
+def test_conclusion_for_respects_sector_basis(settings) -> None:
+    """报告里重复计算结论时，行业合理 PE 覆盖不被格雷厄姆口径回退。"""
+    latest = {
+        "conclusion_basis": "sector_fair_pe",
+        "sector_margin_pct": -7.2,   # -> 合理
+        "graham_margin_pct": 38.3,   # 若回退会变成 显著低估
+    }
+    assert conclusion_for("graham", latest, settings) == "合理"
+    latest["conclusion_basis"] = "graham"
+    assert conclusion_for("graham", latest, settings) == "显著低估"

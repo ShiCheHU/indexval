@@ -51,6 +51,11 @@ from indexval.compute.risk import (
 from indexval.compute.score import band_for_value, valuation_temperature
 from indexval.compute.sentiment import market_heat, sell_pressure
 from indexval.compute.valuation import earnings_yield_pct, erp, implied_earnings
+from indexval.compute.industry import (
+    SectorFairPeParams,
+    SectorFairPeResult,
+    sector_fair_pe,
+)
 from indexval.config import IndexConfig, Settings
 
 
@@ -168,6 +173,16 @@ def conclusion_for(
         结论标签；数据不足时返回“数据不足”。
     """
     if method == "graham":
+        # 行业等效合理 PE 覆盖：覆盖率达标时用行业安全边际分档（与
+        # analyze_index 中的结论一致），报告里重复计算也不会回退到格雷厄姆口径。
+        if (
+            latest.get("conclusion_basis") == "sector_fair_pe"
+            and _finite(latest.get("sector_margin_pct")) is not None
+        ):
+            return band_for_value(
+                latest.get("sector_margin_pct"),
+                settings.report.graham_conclusion_bands,
+            )
         if settings.graham.conclusion_mode == "percentile":
             margin_pctl = _preferred_percentile(
                 {
@@ -216,6 +231,7 @@ def analyze_index(
     latest_official: Mapping[str, Any] | None = None,
     total_return: pd.DataFrame | None = None,
     holdings: pd.DataFrame | None = None,
+    industry_metrics: pd.DataFrame | None = None,
 ) -> IndexAnalysis:
     """计算单个指数的完整分析结果。
 
@@ -227,8 +243,10 @@ def analyze_index(
         latest_official: 最新官方估值字典（date/pe1/pe2/dy1/dy2），可为 None。
         total_return: 全收益指数日频数据（date、close），用于推导历史股息率；
             可为 None，此时只显示官方当前股息率、不参与分位/温度。
-        holdings: 最新成分权重（stock_code、stock_name、weight 等），用于详情页
-            的持仓表；可为 None。
+        holdings: 最新成分权重（stock_code、stock_name、weight、industry 等），
+            用于详情页的持仓表与行业等效合理 PE；可为 None。
+        industry_metrics: Damodaran 行业指标（universe/industry/cost_of_equity/
+            growth_pct），用于行业等效合理 PE；可为 None。
 
     Returns:
         IndexAnalysis。
@@ -379,6 +397,75 @@ def analyze_index(
     frame["graham_safety_margin"] = graham_safety_margin(
         fair_pe, frame["pe_ttm"]
     ).reindex(frame.index)
+
+    # 行业等效合理 PE（Damodaran 行业股权成本，Gordon 模型按行业权重合成）
+    sector_result: SectorFairPeResult | None = None
+    sector_metrics_updated_at: Any = None
+    if (
+        industry_metrics is not None
+        and not industry_metrics.empty
+        and holdings is not None
+        and not holdings.empty
+        and "industry" in holdings.columns
+    ):
+        holdings_source = (
+            str(holdings["source"].dropna().iloc[0])
+            if "source" in holdings.columns and holdings["source"].notna().any()
+            else ""
+        )
+        if holdings_source == "cni":
+            # 国证 sample-detail 只有前十大权重（约覆盖一半），合成结果不可信
+            warnings.append(
+                "持仓仅为国证前十大权重（覆盖约一半），行业等效合理 PE 不输出"
+            )
+        else:
+            labeled = holdings[holdings["industry"].notna()]
+            if not labeled.empty:
+                industry_weights = (
+                    labeled.groupby("industry")["weight"].sum(min_count=1).to_dict()
+                )
+                universe = (
+                    "us"
+                    if index_cfg.market in settings.industry.damodaran_us_markets
+                    else settings.industry.damodaran_default_universe
+                )
+                growth_latest = _finite(frame["growth_pct"].iloc[-1])
+                try:
+                    sector_result = sector_fair_pe(
+                        industry_weights=industry_weights,
+                        metrics=industry_metrics,
+                        label_map=settings.industry.label_map,
+                        universe=universe,
+                        index_growth_pct=growth_latest,
+                        params=SectorFairPeParams(
+                            min_spread_pct=settings.industry.damodaran_min_spread_pct,
+                            max_fair_pe=params.max_fair_pe,
+                            growth_min_pct=settings.industry.damodaran_growth_min_pct,
+                            growth_max_pct=settings.industry.damodaran_growth_max_pct,
+                            fallback_to_index_growth=(
+                                settings.industry.damodaran_fallback_to_index_growth
+                            ),
+                            emerging_uses_index_growth=(
+                                settings.industry.damodaran_emerging_uses_index_growth
+                            ),
+                            min_coverage=settings.industry.min_sector_coverage,
+                        ),
+                        total_weight=float(holdings["weight"].sum(min_count=1)),
+                    )
+                    if "updated_at" in industry_metrics.columns:
+                        stamps = industry_metrics["updated_at"].dropna()
+                        if not stamps.empty:
+                            sector_metrics_updated_at = pd.Timestamp(stamps.max()).date()
+                except (ValueError, KeyError) as exc:
+                    warnings.append(f"行业等效合理 PE 无法计算: {exc}")
+                for note in (sector_result.warnings if sector_result else []):
+                    warnings.append(note)
+            else:
+                warnings.append("持仓数据缺少行业标签，行业等效合理 PE 不可用")
+    elif industry_metrics is None or industry_metrics.empty:
+        warnings.append(
+            "未抓取 Damodaran 行业数据（运行 fetch 后可用），行业等效合理 PE 不可用"
+        )
 
     # 盈利收益率与 ERP
     frame["earnings_yield_pct"] = earnings_yield_pct(frame["pe_ttm"]).reindex(frame.index)
@@ -603,7 +690,36 @@ def analyze_index(
     for label, value in percentile_values["dy"].items():
         latest[f"dy_pctl_{label}"] = _finite(value)
 
+    # 行业等效合理 PE 的结论覆盖
+    sector_fair = sector_result.fair_pe if sector_result else None
+    latest["sector_fair_pe"] = _finite(sector_fair)
+    latest["sector_fair_pe_coverage"] = (
+        _finite(sector_result.coverage) if sector_result else None
+    )
+    latest["sector_fair_pe_effective_coverage"] = (
+        _finite(sector_result.effective_coverage) if sector_result else None
+    )
+    latest["sector_fair_pe_rows"] = sector_result.rows if sector_result else []
+    latest["sector_metrics_updated_at"] = sector_metrics_updated_at
+    sector_margin_pct: float | None = None
+    if sector_fair is not None and latest_pe is not None and latest_pe > 0:
+        sector_margin_pct = (sector_fair / latest_pe - 1.0) * 100.0
+    latest["sector_margin_pct"] = _finite(sector_margin_pct)
+    latest["conclusion_basis"] = "graham"
     conclusion = conclusion_for(settings.valuation.method, latest, settings)
+    if (
+        settings.valuation.method == "graham"
+        and settings.industry.damodaran_use_for_conclusion
+        and sector_margin_pct is not None
+    ):
+        conclusion = band_for_value(
+            sector_margin_pct, settings.report.graham_conclusion_bands
+        )
+        latest["conclusion_basis"] = "sector_fair_pe"
+        warnings.append(
+            f"结论基于行业等效合理 PE（覆盖率 "
+            f"{latest['sector_fair_pe_effective_coverage'] * 100:.0f}%）"
+        )
     latest["conclusion"] = conclusion
 
     return IndexAnalysis(

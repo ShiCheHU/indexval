@@ -324,3 +324,22 @@ def test_parse_spy_holdings() -> None:
     assert frame["stock_code"].tolist() == ["AAPL", "MSFT"]
     assert frame["weight"].tolist() == pytest.approx([8.23, 5.64])
     assert frame["date"].iloc[0].isoformat() == "2026-12-09"
+
+
+def test_parse_nasdaq_screener() -> None:
+    from indexval.adapters.nasdaq import parse_nasdaq_screener
+    payload = {
+        "data": {
+            "rows": [
+                {"symbol": "AAPL", "name": "Apple", "sector": "Technology",
+                 "industry": "Computer Manufacturing"},
+                {"symbol": "JPM", "name": "JPMorgan", "sector": "Finance",
+                 "industry": "Major Banks"},
+                {"symbol": "AAC.U", "name": "Units", "sector": "", "industry": ""},
+            ]
+        }
+    }
+    frame = parse_nasdaq_screener(payload)
+    assert frame["ticker"].tolist() == ["AAPL", "JPM", "AAC.U"]
+    assert frame["sector"].tolist() == ["Technology", "Finance", ""]
+    assert frame["industry"].iloc[1] == "Major Banks"
