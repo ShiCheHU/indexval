@@ -45,7 +45,10 @@ from indexval.adapters.csindex import (
     fetch_weights,
 )
 from indexval.adapters.danjuan import fetch_danjuan_valuation
-from indexval.adapters.eastmoney import fetch_eastmoney_history
+from indexval.adapters.eastmoney import (
+    fetch_eastmoney_history,
+    fetch_stock_industries,
+)
 from indexval.adapters.hsi import (
     fetch_hsi_constituents,
     fetch_hsi_index_history,
@@ -393,6 +396,14 @@ def _fetch_csindex_index(
             weight_content,
             suffix=".xls",
         )
+        try:
+            industries = fetch_stock_industries(
+                client, weights["stock_code"].tolist()
+            )
+            weights = weights.merge(industries, on="stock_code", how="left")
+            LOGGER.info("  行业分类：命中 %s/%s", industries.shape[0], len(weights))
+        except (DataSourceError, ValueError, OSError) as exc:
+            LOGGER.warning("  %s 的行业分类抓取失败: %s", index_cfg.name, exc)
         weight_count = db.upsert_weights(conn, index_cfg.id, weights)
         LOGGER.info("  当前权重：%s 行", weight_count)
 
@@ -414,7 +425,7 @@ def _normalize_holdings(frame: pd.DataFrame, exchange: str) -> pd.DataFrame:
     weight = frame["weight"] if "weight" in frame.columns else frame.get("weight_pct")
     if stock_code is None or stock_name is None or weight is None:
         raise ValueError("持仓数据缺少 stock_code/stock_name/weight")
-    return pd.DataFrame(
+    result = pd.DataFrame(
         {
             "date": pd.to_datetime(frame["date"], errors="coerce"),
             "stock_code": stock_code.astype(str),
@@ -422,7 +433,12 @@ def _normalize_holdings(frame: pd.DataFrame, exchange: str) -> pd.DataFrame:
             "exchange": frame["exchange"] if "exchange" in frame.columns else exchange,
             "weight": pd.to_numeric(weight, errors="coerce"),
         }
-    ).dropna(subset=["date", "stock_code", "weight"])
+    )
+    if "industry" in frame.columns:
+        result["industry"] = frame["industry"].astype(str).replace(
+            {"": None, "nan": None, "None": None, "-": None}
+        )
+    return result.dropna(subset=["date", "stock_code", "weight"])
 
 
 def _fetch_holdings_for_index(

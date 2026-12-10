@@ -42,6 +42,8 @@ class GrahamParams:
         bond_yield_field: 使用的无风险利率字段名（仅用于说明/报告）。
         growth_min_pct: g 下限（%）。
         growth_max_pct: g 上限（%）。
+        min_bond_yield_pct: Y 的下限（%），用于避免零利率附近公式爆炸；0 表示不设下限。
+        max_fair_pe: 合理 PE 上限；None 表示不设上限。
         graham_number_multiplier: 格雷厄姆数字乘数，原公式为 22.5。
     """
 
@@ -51,6 +53,8 @@ class GrahamParams:
     bond_yield_field: str = "cn_10y"
     growth_min_pct: float = 0.0
     growth_max_pct: float = 15.0
+    min_bond_yield_pct: float = 0.0
+    max_fair_pe: float | None = None
     graham_number_multiplier: float = 22.5
 
 
@@ -98,13 +102,25 @@ def graham_fair_pe(
     g, y = _align_pair(growth_pct, bond_yield_pct)
     if isinstance(g, pd.Series):
         g = g.clip(lower=params.growth_min_pct, upper=params.growth_max_pct)
-        denominator = y.where(y > 0)
-        result = (params.base_pe + params.growth_multiplier * g) * params.bond_adjustment / denominator
-        return result.where(denominator.notna()).rename("graham_fair_pe")
+        efficient_y = y.where(y > 0)
+        if params.min_bond_yield_pct > 0:
+            efficient_y = efficient_y.clip(lower=params.min_bond_yield_pct)
+        result = (
+            (params.base_pe + params.growth_multiplier * g)
+            * params.bond_adjustment
+            / efficient_y
+        )
+        if params.max_fair_pe is not None:
+            result = result.clip(upper=params.max_fair_pe)
+        return result.where(efficient_y.notna()).rename("graham_fair_pe")
     if not np.isfinite(g) or not np.isfinite(y) or y <= 0:
         return float("nan")
     g = float(np.clip(g, params.growth_min_pct, params.growth_max_pct))
-    return float((params.base_pe + params.growth_multiplier * g) * params.bond_adjustment / y)
+    y = max(float(y), float(params.min_bond_yield_pct))
+    value = (params.base_pe + params.growth_multiplier * g) * params.bond_adjustment / y
+    if params.max_fair_pe is not None:
+        value = min(value, float(params.max_fair_pe))
+    return float(value)
 
 
 def graham_safety_margin(

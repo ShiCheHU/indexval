@@ -145,7 +145,7 @@ def fetch_cni_index_history(
 
 
 CNI_CONS_URL = "https://www.cnindex.com.cn/sample-detail/detail"
-CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "weight"]
+CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "industry", "weight"]
 
 
 def parse_cni_constituents(payload: Mapping[str, Any]) -> pd.DataFrame:
@@ -177,6 +177,7 @@ def parse_cni_constituents(payload: Mapping[str, Any]) -> pd.DataFrame:
                 "stock_code": str(row.get("seccode", "")).strip(),
                 "stock_name": str(row.get("secname", "")).strip(),
                 "exchange": "CN",
+                "industry": str(row.get("trade") or "").strip(),
                 "weight": pd.to_numeric(row.get("weight"), errors="coerce"),
             }
             for row in rows

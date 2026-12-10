@@ -55,3 +55,12 @@ def test_graham_number_breadth() -> None:
     grahams = {"a": 15, "b": 15}
     caps = {"a": 100, "b": 100}
     assert graham_number_breadth(prices, grahams, caps) == pytest.approx(50.0)
+
+
+def test_bond_yield_floor_and_fair_pe_cap() -> None:
+    params = GrahamParams(min_bond_yield_pct=3.0, max_fair_pe=60.0)
+    # Y 被抬到 3%，合理 PE = (8.5 + 30) * 4.4 / 3
+    assert graham_fair_pe(15, 1.0, params) == pytest.approx((8.5 + 30) * 4.4 / 3)
+    # 不设 Y 下限时，极端低利率会被合理 PE 上限截断
+    cap_only = GrahamParams(min_bond_yield_pct=0.0, max_fair_pe=60.0)
+    assert graham_fair_pe(15, 0.5, cap_only) == pytest.approx(60.0)

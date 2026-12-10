@@ -127,3 +127,44 @@ def fetch_eastmoney_history(
         headers={"Referer": "https://quote.eastmoney.com/"},
     )
     return parse_eastmoney_history(payload), payload
+
+
+INDUSTRY_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
+
+
+def fetch_stock_industries(
+    client: HttpClient,
+    stock_codes: list[str],
+    batch_size: int = 60,
+) -> pd.DataFrame:
+    """批量抓取个股所属行业（东方财富 f100 字段）。
+
+    Args:
+        client: HTTP 客户端。
+        stock_codes: 股票代码列表（6 位，如 600000/000001）。
+        batch_size: 每批请求的股票数。
+
+    Returns:
+        DataFrame，列：stock_code、industry；未命中的行不会出现。
+    """
+    records: list[dict[str, str]] = []
+    for start in range(0, len(stock_codes), batch_size):
+        batch = stock_codes[start : start + batch_size]
+        secids = ",".join(
+            f"{'1' if code.startswith(('6', '9', '5')) else '0'}.{code}"
+            for code in batch
+        )
+        payload = client.get_json(
+            INDUSTRY_URL,
+            params={"secids": secids, "fields": "f12,f100"},
+            headers={"Referer": "https://quote.eastmoney.com/"},
+        )
+        data = (payload or {}).get("data") or {}
+        for item in data.get("diff") or []:
+            code = str(item.get("f12", "")).strip()
+            industry = str(item.get("f100") or "").strip()
+            if code and industry and industry != "-":
+                records.append({"stock_code": code, "industry": industry})
+    if not records:
+        return pd.DataFrame(columns=["stock_code", "industry"])
+    return pd.DataFrame(records).drop_duplicates(subset=["stock_code"], keep="last")

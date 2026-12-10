@@ -44,7 +44,7 @@ def _parse_as_of(raw: pd.DataFrame) -> date:
     Returns:
         日期；解析失败时返回今天。
     """
-    for value in raw.iloc[:10, 0].astype(str):
+    for value in raw.iloc[:10].astype(str).to_numpy().ravel():
         match = re.search(r"As of\s+(\d{1,2}-[A-Za-z]{3}-\d{4})", value)
         if match:
             try:

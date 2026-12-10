@@ -50,6 +50,9 @@ graham:
   growth_min_years: 2.0        # 历史不足 5 年时，至少有这么长才计算
   growth_min_pct: 0.0          # g 下限（%）
   growth_max_pct: 15.0         # g 上限（%）
+  # 防止公式在零利率附近爆炸：Y 下限 / 合理 PE 上限（可按需调整或关闭）
+  min_bond_yield_pct: 3.0
+  max_fair_pe: 60
   graham_number_multiplier: 22.5
   apply_industry_growth: true  # 有行业数据时，用行业 g_s 合成合理 PE
   # 按指数覆盖 g（百分数）。为空则自动从历史盈利推算。

@@ -123,7 +123,7 @@ HSI_HSTECH_FACTSHEET_URL = (
     "https://www.hsi.com.hk/static/uploads/contents/zh_hk/dl_centre/"
     "factsheets/hstechc.pdf"
 )
-CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "weight"]
+CONS_COLUMNS = ["date", "stock_code", "stock_name", "exchange", "industry", "weight"]
 INDUSTRY_NAMES = {
     "資訊科技業",
     "非必需性消費",
@@ -199,12 +199,18 @@ def parse_hsi_constituents(content: bytes) -> pd.DataFrame:
         name = " ".join(parts[2:name_end]).strip()
         if not name:
             continue
+        industry = (
+            parts[industry_index]
+            if industry_index is not None and industry_index < len(parts) - 1
+            else ""
+        )
         rows.append(
             {
                 "date": as_of,
                 "stock_code": code,
                 "stock_name": name,
                 "exchange": "HK",
+                "industry": industry,
                 "weight": weight,
             }
         )

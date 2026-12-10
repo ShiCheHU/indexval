@@ -173,6 +173,8 @@ class GrahamSettings:
     growth_min_years: float = 2.0
     growth_min_pct: float = 0.0
     growth_max_pct: float = 15.0
+    min_bond_yield_pct: float = 0.0
+    max_fair_pe: float | None = None
     graham_number_multiplier: float = 22.5
     apply_industry_growth: bool = True
     growth_overrides: Mapping[str, float] = field(default_factory=dict)
@@ -410,6 +412,12 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         growth_min_years=float(graham_raw.get("growth_min_years", 2.0)),
         growth_min_pct=float(graham_raw.get("growth_min_pct", 0.0)),
         growth_max_pct=float(graham_raw.get("growth_max_pct", 15.0)),
+        min_bond_yield_pct=float(graham_raw.get("min_bond_yield_pct", 0.0)),
+        max_fair_pe=(
+            float(graham_raw["max_fair_pe"])
+            if graham_raw.get("max_fair_pe") is not None
+            else None
+        ),
         graham_number_multiplier=float(graham_raw.get("graham_number_multiplier", 22.5)),
         apply_industry_growth=bool(graham_raw.get("apply_industry_growth", True)),
         growth_overrides={str(k): float(v) for k, v in overrides_raw.items()},

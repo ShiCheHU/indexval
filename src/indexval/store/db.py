@@ -155,6 +155,7 @@ def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
     # 兼容旧数据库：已有表补列（DuckDB 支持 IF NOT EXISTS）
     conn.execute("ALTER TABLE index_daily ADD COLUMN IF NOT EXISTS volume DOUBLE")
     conn.execute("ALTER TABLE index_daily ADD COLUMN IF NOT EXISTS turnover DOUBLE")
+    conn.execute("ALTER TABLE index_weights ADD COLUMN IF NOT EXISTS industry VARCHAR")
 
 
 def _register(conn: duckdb.DuckDBPyConnection, name: str, frame: pd.DataFrame) -> None:
@@ -342,6 +343,11 @@ def upsert_weights(
             "stock_name": frame.get("stock_name"),
             "exchange": frame.get("exchange"),
             "weight": pd.to_numeric(frame["weight"], errors="coerce"),
+            "industry": (
+                frame["industry"].astype(str)
+                if "industry" in frame.columns
+                else None
+            ),
             "source": source,
             "fetched_at": fetched_at or datetime.now(),
         }
@@ -350,7 +356,10 @@ def upsert_weights(
     conn.execute(
         """
         INSERT OR REPLACE INTO index_weights
-        SELECT index_id, as_of, stock_code, stock_name, exchange, weight, source, fetched_at
+            (index_id, as_of, stock_code, stock_name, exchange, weight,
+             industry, source, fetched_at)
+        SELECT index_id, as_of, stock_code, stock_name, exchange, weight,
+               industry, source, fetched_at
         FROM _weights_df
         """
     )
@@ -494,7 +503,7 @@ def load_weights(
     """
     frame = conn.execute(
         """
-        SELECT stock_code, stock_name, exchange, weight, as_of, source
+        SELECT stock_code, stock_name, exchange, weight, industry, as_of, source
         FROM index_weights
         WHERE index_id = ?
           AND as_of = (

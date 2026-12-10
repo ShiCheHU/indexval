@@ -648,6 +648,48 @@ def _metric_cards(analysis: IndexAnalysis, settings: Settings, method: str) -> s
     )
 
 
+def _industry_block(analysis: IndexAnalysis) -> str:
+    """生成详情页行业占比表。
+
+    Args:
+        analysis: 单指数分析（holdings 可空）。
+
+    Returns:
+        HTML 字符串。
+    """
+    holdings = analysis.holdings
+    if holdings is None or holdings.empty or "industry" not in holdings.columns:
+        return ""
+    frame = holdings.copy()
+    industry_col = frame["industry"].where(frame["industry"].notna())
+    frame["industry"] = industry_col.astype(str).str.strip().replace(
+        {"": None, "nan": None, "None": None}
+    )
+    frame["weight"] = pd.to_numeric(frame["weight"], errors="coerce")
+    frame = frame.dropna(subset=["industry", "weight"])
+    if frame.empty:
+        return ""
+    grouped = frame.groupby("industry")["weight"].sum().sort_values(ascending=False)
+    total = grouped.sum()
+    rows = "".join(
+        f"<tr><td>{rank}</td><td>{html.escape(str(industry))}</td>"
+        f"<td {_sort_attr(weight)}>{_fmt(weight, 2, '%')}</td></tr>"
+        for rank, (industry, weight) in enumerate(grouped.items(), start=1)
+    )
+    return f"""
+<h2>行业占比</h2>
+<div class="panel panel-body">
+  <p class="note">按成分股权重聚合；行业分类来自各数据源（A 股为东方财富行业、创业板为国证行业、恒生科技为 HSI 行业分类）；合计：{_fmt(total, 2, '%')}。</p>
+  <div class="holdings-wrap">
+    <table class="holdings">
+      <thead><tr><th>#</th><th>行业</th><th>权重</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </div>
+</div>
+"""
+
+
 def _holdings_block(analysis: IndexAnalysis) -> str:
     """生成详情页持仓权重表。
 
@@ -1065,6 +1107,7 @@ def _params_block(analysis: IndexAnalysis, settings: Settings, method: str) -> s
         ("基准利率", analysis.index.benchmark_rate),
         ("格雷厄姆参数", f"({graham.base_pe} + {graham.growth_multiplier}×g) × {graham.bond_adjustment} / Y"),
         ("g 窗口/截断", f"{graham.growth_window_years:g} 年（至少 {graham.growth_min_years:g} 年），{graham.growth_min_pct:g}%–{graham.growth_max_pct:g}%"),
+        ("Y 下限 / 合理PE上限", f"{graham.min_bond_yield_pct:g}% / {graham.max_fair_pe if graham.max_fair_pe is not None else '不设'}"),
         ("当前 g", _fmt(latest.get("growth_pct"), 2, "%")),
         ("格雷厄姆结论口径", "绝对安全边际" if graham.conclusion_mode == "absolute" else "安全边际历史分位"),
         ("当前基准利率", _fmt(latest.get("bond_yield_pct"), 3, "%")),
@@ -1254,6 +1297,7 @@ def _detail_html(analysis: IndexAnalysis, settings: Settings, method: str) -> st
   <h2>参数与口径</h2>
   <div class="panel panel-body kv">{_params_block(analysis, settings, method)}</div>
   {_holdings_block(analysis)}
+  {_industry_block(analysis)}
   {_concept_notes(settings.risk.window_years)}
   <div class="toolbar range-toolbar" id="range-bar"
        data-min="{date_min}" data-max="{date_max}"

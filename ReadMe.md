@@ -168,6 +168,8 @@ Money/
 | `graham.growth_window_years` | `5.0` | g 的回看年数 |
 | `graham.growth_min_years` | `2.0` | 历史不足 5 年时的最短可用回看 |
 | `graham.growth_min_pct` / `growth_max_pct` | `0` / `15` | g 的截断区间（%） |
+| `graham.min_bond_yield_pct` | `3.0` | Y 下限（%）：防止零利率附近合理 PE 爆炸（2020 年美国 10Y 曾到 0.5%） |
+| `graham.max_fair_pe` | `60` | 合理 PE 上限：防止公式输出离谱数值（此前标普500 历史合理 PE 曾达 248） |
 | `graham.growth_overrides` | `{}` | 按指数人工覆盖 g，如 `{csi_a50: 8.0}` |
 | `graham.conclusion_mode` | `absolute` | `absolute`=按安全边际绝对值分档；`percentile`=按安全边际历史分位分档 |
 | `valuation.percentile_windows_years` | `[5, 10, null]` | 分位窗口；`null` 表示全历史 |
@@ -450,6 +452,8 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 
 **持仓权重**：详情页新增持仓表，列出代码、名称、权重和合计；A 股为中证当前权重，创业板为国证前十大权重，标普500 为 SPY 持仓，纳指100 为 QQQ 持仓，恒生科技为 HSI factsheet 成份股权重。
 
+**行业占比**：详情页新增行业占比表，按成分股权重聚合；A 股用东方财富行业分类，创业板用国证行业，恒生科技用 HSI 行业分类。A 股行业分类依赖东方财富接口，被限流时会暂时缺失，下次抓取自动补齐。
+
 ---
 
 ## 7. 数据更新方式：追加还是替换？
@@ -597,6 +601,26 @@ python test/probe_data_sources.py
 本项目为个人研究工具，数据来自第三方公开接口，可能存在延迟、缺失或口径差异；所有指标与结论不构成任何投资建议。使用前请自行核对数据，并注意免费接口的使用条款与频率限制。
 
 ---
+
+## 附：外部估值参考（公开来源）
+
+除了自算指标，以下是公开、持续更新的估值参考，可用于交叉验证：
+
+| 来源 | 覆盖 | 内容 | 获取方式 |
+|---|---|---|---|
+| J.P. Morgan Guide to the Markets | 美股/全球 | 标普500 forward P/E（2026Q4 约 19.0x）、CAPE、利润率、行业估值 | 官网免费 PDF，季度更新 |
+| FactSet Earnings Insight | 美股 | 标普500 forward P/E（约 19.6–22x）、盈利预期、行业倍数 | advantage.factset.com 免费周报 PDF |
+| Yardeni Research | 美股/全球 | Forward P/E、Fed 模型（盈利收益率 vs 国债）、ERP | yardeni.com 部分免费图表/archive PDF |
+| Damodaran (NYU) | 全球分行业 | 行业股权成本、WACC、ROE、隐含 ERP（2026-01 已更新） | stern.nyu.edu 免费 Excel |
+| Shiller CAPE | 美股 | 标普500 CAPE 长期序列 | econ.yale.edu/~shiller/data/ie_data.xls |
+| 韭圈儿（funddb.cn） | A 股/港股/全球 | 指数 PE/PB/股息率及分位 | 网页免费 |
+| 且慢估值（qieman.com/idx-eval） | A 股 | 每日指数温度 | 网页免费 |
+| 有知有行温度计 | A 股/债市 | 全市场温度、各指数温度 | youzhiyouxing.cn/thermometer |
+| 理杏仁（lixinger） | A 股/港股 | PE/PB/股息率多窗口分位 | 部分付费 |
+| 集思录 | A 股 | 全市场估值中位 PE/PB 温度 | jisilu.cn/data/indicator |
+| 蛋卷估值 | A 股/美股/港股 | PE/PB/股息率及 10 年分位 | danjuanfunds.com（本项目数据源之一） |
+
+口径差异：各家 PE 口径（TTM/静态/forward）、分位窗口（5/10 年/全历史）、低估阈值（蛋卷 30%、理杏仁 20%）都不同，同一指数可能一个平台“低估”、另一个“适中”；建议选 2–3 个交叉验证。
 
 ## 附：上传到 GitHub（可选）
 

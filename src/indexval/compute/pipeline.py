@@ -98,6 +98,8 @@ def graham_params_from_settings(settings: Settings) -> GrahamParams:
         bond_yield_field=graham.bond_yield_field,
         growth_min_pct=graham.growth_min_pct,
         growth_max_pct=graham.growth_max_pct,
+        min_bond_yield_pct=graham.min_bond_yield_pct,
+        max_fair_pe=graham.max_fair_pe,
         graham_number_multiplier=graham.graham_number_multiplier,
     )
 
