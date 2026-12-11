@@ -237,8 +237,11 @@ def test_sector_fair_pe_uses_index_growth_for_emerging(settings, indices) -> Non
         holdings=holdings, industry_metrics=metrics,
     )
     row = analysis.latest["sector_fair_pe_rows"][0]
-    index_g = analysis.latest["growth_pct"]
-    assert row["growth_pct"] == pytest.approx(index_g)
+    # 行业合理 PE 用的是长窗口（10 年）指数级 g，不是格雷厄姆的 5 年 g
+    assert row["growth_pct"] == pytest.approx(
+        analysis.latest["growth_pct_sector"]
+    )
+    assert 0 <= row["growth_pct"] <= 5
     # 用行业增速 6 时应为 35；用指数级 g 时结果不同，验证确实换了 g
     assert row["fair_pe"] != pytest.approx(35.0, abs=0.05)
 

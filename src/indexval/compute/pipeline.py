@@ -385,6 +385,19 @@ def analyze_index(
         low=settings.graham.growth_min_pct,
         high=settings.graham.growth_max_pct,
     )
+    # 行业等效合理 PE 用的指数级 g：永续模型适合更长窗口（默认 10 年），
+    # 避免 5 年窗口把盈利周期低谷当成零增长。
+    sector_window = settings.industry.damodaran_index_growth_window_years
+    sector_growth = trailing_cagr(
+        frame["implied_earnings"],
+        years=sector_window,
+        min_years=min(5.0, sector_window),
+    ).reindex(frame.index)
+    frame["growth_pct_sector"] = clamp_growth(
+        sector_growth,
+        low=settings.industry.damodaran_growth_min_pct,
+        high=settings.industry.damodaran_growth_max_pct,
+    )
 
     # 格雷厄姆合理 PE、安全边际
     params = graham_params_from_settings(settings)
@@ -429,7 +442,7 @@ def analyze_index(
                     if index_cfg.market in settings.industry.damodaran_us_markets
                     else settings.industry.damodaran_default_universe
                 )
-                growth_latest = _finite(frame["growth_pct"].iloc[-1])
+                growth_latest = _finite(frame["growth_pct_sector"].iloc[-1])
                 try:
                     sector_result = sector_fair_pe(
                         industry_weights=industry_weights,
@@ -650,6 +663,7 @@ def analyze_index(
             else None
         ),
         "growth_pct": _finite(latest_row.get("growth_pct")),
+        "growth_pct_sector": _finite(latest_row.get("growth_pct_sector")),
         "temperature": _finite(temperature_result.score),
         "temperature_coverage": temperature_result.coverage,
         "market_heat": _finite(heat_score),

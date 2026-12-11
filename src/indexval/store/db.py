@@ -155,6 +155,12 @@ CREATE TABLE IF NOT EXISTS stock_sector (
     industry VARCHAR,
     fetched_at TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS stock_industry (
+    stock_code VARCHAR PRIMARY KEY,
+    industry VARCHAR,
+    fetched_at TIMESTAMP
+);
 """
 
 
@@ -919,5 +925,69 @@ def load_stock_sectors(
         f"SELECT ticker, sector, industry FROM stock_sector "
         f"WHERE ticker IN ({placeholders})",
         [str(t).upper() for t in tickers],
+    ).df()
+    return frame
+
+
+def upsert_stock_industries(
+    conn: duckdb.DuckDBPyConnection,
+    frame: pd.DataFrame,
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/缓存 A 股个股行业（东方财富 f100 字段）。
+
+    Args:
+        conn: DuckDB 连接。
+        frame: 列：stock_code、industry。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if frame.empty:
+        return 0
+    data = pd.DataFrame(
+        {
+            "stock_code": frame["stock_code"].astype(str),
+            "industry": frame["industry"].astype(str),
+            "fetched_at": fetched_at or datetime.now(),
+        }
+    ).dropna(subset=["stock_code", "industry"])
+    if data.empty:
+        return 0
+    data = data.drop_duplicates(subset=["stock_code"], keep="last")
+    _register(conn, "_stock_industry_df", data)
+    conn.execute(
+        """
+        INSERT INTO stock_industry AS t (stock_code, industry, fetched_at)
+        SELECT stock_code, industry, fetched_at FROM _stock_industry_df
+        ON CONFLICT (stock_code) DO UPDATE SET
+            industry = excluded.industry,
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_stock_industries(
+    conn: duckdb.DuckDBPyConnection,
+    stock_codes: Sequence[str],
+) -> pd.DataFrame:
+    """读取已缓存的 A 股个股行业。
+
+    Args:
+        conn: DuckDB 连接。
+        stock_codes: 股票代码列表。
+
+    Returns:
+        DataFrame，列：stock_code、industry。
+    """
+    if not stock_codes:
+        return pd.DataFrame(columns=["stock_code", "industry"])
+    placeholders = ",".join("?" for _ in stock_codes)
+    frame = conn.execute(
+        f"SELECT stock_code, industry FROM stock_industry "
+        f"WHERE stock_code IN ({placeholders})",
+        [str(code) for code in stock_codes],
     ).df()
     return frame

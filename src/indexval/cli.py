@@ -406,11 +406,9 @@ def _fetch_csindex_index(
             suffix=".xls",
         )
         try:
-            industries = fetch_stock_industries(
-                client, weights["stock_code"].tolist()
-            )
-            weights = weights.merge(industries, on="stock_code", how="left")
-            LOGGER.info("  行业分类：命中 %s/%s", industries.shape[0], len(weights))
+            weights = _enrich_cn_industries(client, conn, weights)
+            hit = int(weights["industry"].notna().sum())
+            LOGGER.info("  行业分类：命中 %s/%s（含缓存）", hit, len(weights))
         except (DataSourceError, ValueError, OSError) as exc:
             LOGGER.warning("  %s 的行业分类抓取失败: %s", index_cfg.name, exc)
         weight_count = db.upsert_weights(conn, index_cfg.id, weights)
@@ -834,6 +832,56 @@ def _enrich_us_sectors(
         merged["sector"].notna(), merged["industry"]
     )
     return merged.drop(columns=["sector"])
+
+
+def _enrich_cn_industries(
+    client: HttpClient,
+    conn: Any,
+    weights: pd.DataFrame,
+    batch_size: int = 30,
+) -> pd.DataFrame:
+    """给 A 股成分补行业（东方财富 f100，带本地缓存、逐批容错）。
+
+    东方财富对连续请求限流很凶；本函数把行业结果缓存到 stock_industry，
+    每批独立 try，被封时中断并保留已成功批次，下次抓取继续补齐。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        weights: 中证权重（stock_code 等列，无 industry）。
+        batch_size: 每批请求的股票数。
+
+    Returns:
+        带 industry 列的权重。
+
+    Raises:
+        DataSourceError: 缓存为空且首批就失败。
+    """
+    codes = sorted({str(code) for code in weights["stock_code"].dropna().astype(str)})
+    cached = db.load_stock_industries(conn, codes)
+    have = set(cached["stock_code"].astype(str)) if not cached.empty else set()
+    missing = [code for code in codes if code not in have]
+    fetched_total = 0
+    if missing:
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start : start + batch_size]
+            try:
+                frame = fetch_stock_industries(client, batch, batch_size=batch_size)
+            except DataSourceError:
+                LOGGER.warning(
+                    "  行业分类中断：已缓存 %s 只，剩余 %s 只下次补齐",
+                    fetched_total,
+                    len(missing) - fetched_total,
+                )
+                break
+            if not frame.empty:
+                db.upsert_stock_industries(conn, frame)
+                fetched_total += len(frame)
+    cached = db.load_stock_industries(conn, codes)
+    if cached.empty:
+        raise DataSourceError("行业分类缓存为空")
+    merged = weights.merge(cached, on="stock_code", how="left")
+    return merged
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:

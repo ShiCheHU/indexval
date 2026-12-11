@@ -200,6 +200,7 @@ class IndustrySettings:
     damodaran_growth_max_pct: float = 5.0  # 行业增速上限（%，永续模型）
     damodaran_fallback_to_index_growth: bool = True  # 行业增速缺失时用指数级 g
     damodaran_emerging_uses_index_growth: bool = True  # 新兴市场统一用指数级 g
+    damodaran_index_growth_window_years: float = 10.0  # 指数级 g 的回看年数（永续模型用更长窗口）
     damodaran_use_for_conclusion: bool = True  # 覆盖率达标时优先用于结论
     label_map: Mapping[str, str | list[str]] = field(default_factory=dict)
 
@@ -471,6 +472,9 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
         ),
         damodaran_emerging_uses_index_growth=bool(
             damodaran_raw.get("emerging_uses_index_growth", True)
+        ),
+        damodaran_index_growth_window_years=float(
+            damodaran_raw.get("index_growth_window_years", 10.0)
         ),
         damodaran_use_for_conclusion=bool(
             damodaran_raw.get("use_for_conclusion", True)

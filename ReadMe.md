@@ -186,6 +186,7 @@ Money/
 | `industry.damodaran.growth_min_pct` / `growth_max_pct` | `0` / `5` | 行业增速截断区间（%，永续模型）；负增速按 0、超过 5% 按 5% 计 |
 | `industry.damodaran.fallback_to_index_growth` | `true` | 行业增速缺失时回退到指数级 g |
 | `industry.damodaran.emerging_uses_index_growth` | `true` | 新兴市场统一用指数级 g（Damodaran 无新兴行业增速） |
+| `industry.damodaran.index_growth_window_years` | `10` | 指数级 g 的回看年数（永续模型用长窗口，避免周期低谷失真） |
 | `industry.damodaran.use_for_conclusion` | `true` | 行业覆盖率达标时用等效合理 PE 出“结论”（否则用原格雷厄姆公式） |
 | `industry.label_map` | 见文件 | 本项目行业标签 → Damodaran 行业名（HSI/国证/Nasdaq ICB/东方财富） |
 | `report.conclusion_bands` | 见文件 | 格雷厄姆边际/分位的结论阈值 |
@@ -338,11 +339,12 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 ```
 
 - `r`：Damodaran 行业股权成本（每年 1 月更新）。美国指数用 `us` 口径，中国/香港用 `emerging` 口径（含国家风险溢价）。
-- `g`：美国口径用 Damodaran 行业基本面增速（ROE × 留存率）；新兴市场口径统一用指数级 g（Damodaran 不发布新兴行业增速，用美国行业增速套中国/香港会失真，可在 `emerging_uses_index_growth` 关闭）。增速截断到 `growth_min_pct`–`growth_max_pct`（默认 0–5%）：Gordon 是永续模型，长期增速不应超过名义 GDP 增长，负增速按 0 计。
+- `g`：美国口径用 Damodaran 行业基本面增速（ROE × 留存率）；新兴市场口径统一用指数级 g（Damodaran 不发布新兴行业增速，用美国行业增速套中国/香港会失真，可在 `emerging_uses_index_growth` 关闭）。指数级 g 默认取 **10 年**隐含盈利 CAGR（`index_growth_window_years`，历史不足时自动用可用长度）——永续模型适合长窗口，5 年窗口会把盈利周期低谷当成零增长。增速截断到 `growth_min_pct`–`growth_max_pct`（默认 0–5%），负增速按 0 计。
 - **保护参数**：`g` 被限制在 `r − min_spread_pct`（默认 2.5pp）以下，防止 r≈g 时合理 PE 爆炸；结果同时受 `graham.max_fair_pe`（默认 60）上限约束。
 - **覆盖率门槛**：有行业标签且可映射的权重占总权重 ≥ `industry.min_sector_coverage`（默认 80%）才输出；不足时回退到原格雷厄姆公式并在数据提示中说明。
 - **口径说明**：行业标签来自各数据源（HSI 行业、国证行业、Nasdaq ICB、东方财富行业），映射到最接近的 Damodaran 行业是近似值（`industry.label_map` 可调）；权重用市值权重近似（精确口径需要行业盈利）。创业板因只有前十大权重（覆盖约 48%）暂不输出。
 - 当 `industry.damodaran.use_for_conclusion: true` 且覆盖率达标时，“结论”列基于等效合理 PE 的安全边际（`等效合理PE / PE − 1`）分档，分档阈值与格雷厄姆一致；详情页“参数与口径”会注明结论依据。
+- **示例（2026-12）**：沪深300 等效合理 PE ≈ 11.7（当前 13.1 → 偏高）；标普500 ≈ 26.1（当前 22.3 → 低估）；纳斯达克100 ≈ 23.1（当前 24.9 → 合理）；恒生科技 ≈ 15.3（当前 17.1 → 偏高）。注意 Damodaran 新兴市场口径的股权成本（8–17%）高于 A 股市场隐含的回报要求，A 股结论系统性偏保守，属方法口径而非错误。
 
 ### 5.8 综合估值温度（composite）
 
@@ -601,7 +603,7 @@ python test/probe_data_sources.py
 12. **美股/港股 ROE 是蛋卷口径**：来自 `PB/PE` 推导，可能与官方指数口径差异较大（例如纳指100 蛋卷约 31%，Nasdaq 官方 2026Q2 约 24%）。它只展示、不进入温度；需要官方口径时后续接 Nasdaq/S&P 官方 fundamentals。
 13. **市场温度/恐慌度是成交量代理**：用成交额/成交量近似活跃度和买卖压力，不是逐笔资金流；恒生科技用 513180 ETF、纳指用 QQQ ETF 成交量代理。窗口默认 30 日，可在 `sentiment` 配置。
 14. **结论口径可能分歧**：汇总表“结论”按 `valuation.method`（默认 Graham 绝对口径）；下方小字是 PE 分位口径。恒生科技 Graham 偏高、PE 分位低估，这是两套方法的分歧，不是数据错误。
-15. **行业等效合理 PE 的覆盖限制**：A 股行业标签依赖东方财富接口（限流期间缺失）；创业板仅前十大权重（覆盖约 48%，低于 80% 门槛不输出）；美股个股行业首次抓取需逐票请求 Nasdaq（约 600 次，本地缓存后仅增量）。
+15. **行业等效合理 PE 的覆盖限制**：A 股行业标签依赖东方财富接口，限流较凶；结果按股票缓存（`stock_industry`），每次抓取逐批补齐、中断不丢进度；创业板仅前十大权重（覆盖约 48%，低于 80% 门槛不输出）；美股个股行业用 Nasdaq 全市场筛选器批量接口 + 本地缓存。
 16. **FactSet 周报只解析指数级指标**：行业级 forward P/E 在周报中只出现在文字叙述（不全），暂不解析；行业对照请用本项目的行业合理 PE。
 
 ### 路线图
