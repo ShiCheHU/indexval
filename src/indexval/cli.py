@@ -261,6 +261,8 @@ def _fetch_price_history(
         )
     if provider == "hsi":
         return fetch_hsi_index_history(client, code, index_cfg.start_date, today)
+    if provider == "eastmoney":
+        return fetch_eastmoney_history(client, code, index_cfg.start_date, today)
     raise DataSourceError(
         f"{index_cfg.name}: 未实现的价格源 {provider!r}（price_code={code}）"
     )
@@ -354,6 +356,11 @@ def _fetch_csindex_index(
     )
     count = db.upsert_index_daily(conn, index_cfg.id, daily)
     LOGGER.info("  行情/PE：%s 行", count)
+
+    if index_cfg.asset_class == "bond":
+        # 债券指数：无 PE/估值文件/成分权重，估值用 10Y 收益率分位
+        LOGGER.info("  债券指数：跳过估值文件与权重（估值用 10Y 收益率分位）")
+        return
 
     if index_cfg.total_return_code:
         tr_daily, tr_raw = fetch_index_perf(
@@ -907,6 +914,22 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     )
     conn = db.connect(settings.project.db_path)
     db.init_schema(conn)
+    # 按数据新鲜度重排抓取顺序：没有数据的指数最先，其次数据最旧的先抓。
+    # 数据源（如中证官网）有每日配额时，保证新指数/落后指数先被补上，
+    # 而不是固定顺序下排尾的指数永远轮不到。
+    last_dates = {
+        str(row[0]): row[1]
+        for row in conn.execute(
+            "SELECT index_id, MAX(date) FROM index_daily GROUP BY index_id"
+        ).fetchall()
+    }
+    selected = sorted(
+        selected,
+        key=lambda item: (
+            0 if item.id not in last_dates else 1,
+            last_dates.get(item.id, date.min),
+        ),
+    )
     today = date.today()
     failures = 0
 

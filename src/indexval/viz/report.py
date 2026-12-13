@@ -63,7 +63,7 @@ METHOD_LABELS = {
 CHART_IDS = ["chart-pe", "chart-erp", "chart-dy", "chart-graham", "chart-risk"]
 
 # 汇总表按类型排序；同类型内保持配置文件/输入顺序（Python sorted 是稳定排序）。
-CATEGORY_ORDER = {"大盘": 0, "红利": 1, "科技": 2}
+CATEGORY_ORDER = {"大盘": 0, "红利": 1, "行业": 2, "科技": 3, "债": 4}
 
 _CSS = """
 :root {
@@ -460,6 +460,20 @@ def _summary_row(
         HTML tr。
     """
     latest = analysis.latest
+    if analysis.index.asset_class == "bond":
+        conclusion = latest.get("conclusion") or "数据不足"
+        yield_value = latest.get("bond_yield_pct")
+        yield_pctl = latest.get("yield_pctl_preferred")
+        return f"""
+<tr class="tone-{_tone(conclusion)}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
+  <td class="name" data-sort="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
+  <td class="conclusion">{html.escape(conclusion)}</td>
+  <td {_sort_attr(yield_value)}>{_fmt(yield_value, 2, '%')}</td>
+  <td {_sort_attr(yield_pctl)}>{_fmt(yield_pctl, 0, '%')}</td>
+  <td {_sort_attr(None)}>—</td>
+  <td class="temperature">{_fmt(None, 0)}</td>
+  <td>{_fmt(None, 0)}</td>
+</tr>"""
     conclusion = conclusion_for(method, latest, settings)
     tone = _tone(conclusion)
     return f"""
@@ -521,8 +535,8 @@ def _summary_html(
     headers = [
         ("名称", "text"),
         ("结论", "text"),
-        ("股息率", "num"),
-        ("PE分位", "num"),
+        ("股息/收益率", "num"),
+        ("PE/收益率分位", "num"),
         ("PB分位", "num"),
         ("市场温度", "num"),
         ("恐慌度", "num"),
@@ -1361,6 +1375,152 @@ def _external_refs_block(
 """
 
 
+def _bond_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
+    """生成债券指数详情页（估值口径为 10Y 收益率历史分位）。
+
+    Args:
+        analysis: 债券指数分析。
+        settings: 全局配置。
+
+    Returns:
+        完整 HTML 字符串。
+    """
+    index = analysis.index
+    latest = analysis.latest
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    risk_years = settings.risk.window_years
+    cards = [
+        ("最新点位", _fmt(latest.get("close"), 2), "中证官网收盘"),
+        ("10Y 国债收益率", _fmt(latest.get("bond_yield_pct"), 2, "%"), "7-10 年国债的收益率代理"),
+        ("收益率10Y分位", _fmt(latest.get("yield_pctl_10y"), 0, "%"), "越高=收益率越高=越便宜"),
+        ("近1年收益", _fmt(latest.get("return_1y_pct"), 2, "%"), "价格指数收益（不含票息）"),
+        (
+            f"近{risk_years}年波动",
+            _fmt(latest.get("vol_window_pct"), 1, "%"),
+            "年化，风险参考",
+        ),
+        (
+            f"近{risk_years}年最大回撤",
+            _fmt(latest.get("max_drawdown_window_pct"), 1, "%"),
+            f"相对近{risk_years}年滚动高点",
+        ),
+        (
+            "回撤修复",
+            _fmt_recovery(latest.get("drawdown_recovery")),
+            f"近{risk_years}年最大回撤",
+        ),
+        ("结论", html.escape(latest.get("conclusion") or "数据不足"), "收益率分位口径"),
+    ]
+    cards_html = "".join(
+        f'<div class="card"><div class="label">{html.escape(label)}</div>'
+        f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
+        for label, value, sub in cards
+    )
+    warnings_html = ""
+    if analysis.warnings:
+        warnings_html = (
+            '<div class="alert"><b>数据提示</b><ul>'
+            + "".join(f"<li>{html.escape(w)}</li>" for w in analysis.warnings)
+            + "</ul></div>"
+        )
+    history = analysis.history
+    x = pd.to_datetime(history["date"]) if not history.empty else pd.Series(dtype="datetime64[ns]")
+
+    price_fig = go.Figure()
+    _add_line(price_fig, x, history.get("close"), "指数点位", index.color or "#5E35B1")
+    price_fig.update_layout(**_chart_layout(f"{index.name} 点位", settings, history))
+
+    yield_fig = go.Figure()
+    _add_line(yield_fig, x, history.get("bond_yield_pct"), "10Y 国债收益率(%)", "#5E35B1")
+    _add_band_fill(
+        yield_fig,
+        x,
+        history.get("yield_band_p20") if "yield_band_p20" in history.columns else None,
+        history.get("yield_band_p80") if "yield_band_p80" in history.columns else None,
+        "10年分位带",
+    )
+    yield_fig.update_layout(**_chart_layout("10Y 国债收益率与分位带", settings, history))
+
+    dd_fig = go.Figure()
+    _add_line(dd_fig, x, history.get("drawdown"), "回撤", "#C62828")
+    dd_fig.update_layout(**_chart_layout(f"回撤（近{risk_years}年滚动高点口径）", settings, history))
+
+    plotly_js = (
+        f"<script>{get_plotlyjs()}</script>"
+        if settings.report.include_plotly_inline
+        else '<script src="https://cdn.plot.ly/plotly-3.0.1.min.js"></script>'
+    )
+    date_min = date_max = default_start = default_end = ""
+    if not history.empty:
+        history_dates = pd.to_datetime(history["date"], errors="coerce").dropna()
+        date_min = history_dates.min().strftime("%Y-%m-%d")
+        date_max = history_dates.max().strftime("%Y-%m-%d")
+        default_end = date_max
+        default_start = (
+            history_dates.max()
+            - pd.DateOffset(years=settings.report.default_window_years)
+        ).strftime("%Y-%m-%d")
+        if default_start < date_min:
+            default_start = date_min
+    chart_html = "".join(
+        f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False})}</div>'
+        for fig in (price_fig, yield_fig, dd_fig)
+    )
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(index.name)} · {html.escape(settings.report.title)}</title>
+<style>{_CSS}</style>
+{plotly_js}
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html">← 返回汇总</a>
+  <header class="page">
+    <h1>{html.escape(index.name)}
+      <span class="tag">{html.escape(index.index_code)}</span>
+      <span class="tag">债券</span></h1>
+    <div class="meta">
+      <span>数据日期：{_date_text(latest.get('date'))}</span>
+      <span>生成时间：{generated}</span>
+      <span>结论：{html.escape(latest.get('conclusion') or '数据不足')}</span>
+    </div>
+  </header>
+  {warnings_html}
+  <div class="cards">{cards_html}</div>
+  <div class="toolbar range-toolbar" id="range-bar"
+       data-min="{date_min}" data-max="{date_max}"
+       data-default-start="{default_start}" data-default-end="{default_end}">
+    <label for="range-start">时间范围</label>
+    <input type="date" id="range-start" value="{default_start}" min="{date_min}" max="{date_max}">
+    <span>至</span>
+    <input type="date" id="range-end" value="{default_end}" min="{date_min}" max="{date_max}">
+    <button type="button" id="range-apply">应用</button>
+    <button type="button" id="range-reset">重置</button>
+    <span class="preset">快捷：</span>
+    <button type="button" data-range="1">1年</button>
+    <button type="button" data-range="3">3年</button>
+    <button type="button" data-range="5">5年</button>
+    <button type="button" data-range="10">10年</button>
+    <button type="button" data-range="all">全部</button>
+  </div>
+  {chart_html}
+  <h2>估值口径</h2>
+  <div class="panel panel-body">
+    <p>债券指数没有 PE/PB/盈利。<b>“估值”用 10Y 国债收益率的历史分位</b>：收益率分位越高，代表当前收益率相对自身历史越高，债券越便宜；结论阈值与股票 cheap_percentile 分档一致（≤20 高估、20–40 偏高、40–60 合理、60–80 偏低、>80 低估）。</p>
+    <p>近 1 年收益为价格指数收益（不含票息再投资，实际持有收益高于该值）。风险指标（波动/回撤）与股票指数口径相同，只作参考。</p>
+  </div>
+  <p class="note">{html.escape(index.notes)}</p>
+  <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：中证指数、东方财富。生成：indexval。</footer>
+</div>
+<script>{_SYNC_JS}</script>
+<script>{_RANGE_JS}</script>
+</body>
+</html>"""
+
+
 def _detail_html(
     analysis: IndexAnalysis,
     settings: Settings,
@@ -1378,6 +1538,8 @@ def _detail_html(
     Returns:
         完整 HTML 字符串。
     """
+    if analysis.index.asset_class == "bond":
+        return _bond_detail_html(analysis, settings)
     index = analysis.index
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     charts = _build_charts(analysis, settings)

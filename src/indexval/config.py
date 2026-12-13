@@ -298,6 +298,7 @@ class IndexConfig:
     volume_asset_class: str = "index"
     category: str = "其他"
     sort_order: int = 1000
+    asset_class: str = "equity"  # equity | bond（债券指数无 PE/PB，用收益率分位估值）
 
     @property
     def badge(self) -> str:
@@ -669,6 +670,7 @@ def load_indices(path: str | Path | None = None, project_root: str | Path | None
                 volume_asset_class=str(item.get("volume_asset_class", "index")),
                 category=str(item.get("category", "其他")),
                 sort_order=int(item.get("sort_order", 1000)),
+                asset_class=str(item.get("asset_class", "equity")),
             )
         )
     return result

@@ -137,6 +137,101 @@ def _finite(value: Any) -> float | None:
     return numeric if np.isfinite(numeric) else None
 
 
+def _finalize_bond_analysis(
+    index_cfg: IndexConfig,
+    frame: pd.DataFrame,
+    settings: Settings,
+    warnings: list[str],
+) -> IndexAnalysis:
+    """完成债券指数分析：估值用 10Y 国债收益率历史分位。
+
+    债券指数没有 PE/PB/盈利，因此：
+    - “估值” = 10Y 国债收益率（作为 7-10 年国债的收益率代理）在自身历史中的
+      分位；收益率分位越高 = 债越便宜（结论阈值与 cheap_percentile 一致）。
+    - 风险指标（波动/回撤）用指数点位计算，与股票口径相同。
+    - 温度/恐慌度/格雷厄姆/ERP 不适用。
+
+    Args:
+        index_cfg: 指数配置。
+        frame: 已按日期索引、并合并了基准利率的日频表（含 close、bond_yield_pct）。
+        settings: 全局配置。
+        warnings: 数据质量提示（会过滤与债券无关的 PE 提示）。
+
+    Returns:
+        IndexAnalysis。
+    """
+    warnings = [w for w in warnings if "PE-TTM" not in w and "盈利" not in w]
+    warnings.append("债券指数无 PE/PB 口径；估值用 10Y 国债收益率历史分位（越高越便宜）")
+
+    yield_series = frame["bond_yield_pct"].dropna()
+    percentile_values: dict[str, float | None] = {}
+    for window in settings.valuation.percentile_windows_years:
+        label = _window_label(window)
+        percentile_values[label] = latest_percentile(yield_series, window_years=window)
+    yield_pctl_preferred = _preferred_percentile(percentile_values)
+
+    returns = to_returns(frame["close"])
+    risk_days = int(252 * settings.risk.window_years)
+    risk_returns = returns.tail(risk_days)
+    risk_drawdown = rolling_drawdown(frame["close"], risk_days)
+    latest_row = frame.iloc[-1]
+    recovery = drawdown_recovery(frame["close"], lookback_days=risk_days)
+    one_year_return = (
+        float(frame["close"].iloc[-1] / frame["close"].iloc[-252] - 1.0) * 100.0
+        if len(frame) > 252 and frame["close"].iloc[-252] > 0
+        else None
+    )
+
+    bands = rolling_quantile_bands(yield_series, settings.report.default_window_years)
+    history = frame.copy()
+    history = history.join(bands.add_prefix("yield_band_"), how="left")
+    history["drawdown"] = risk_drawdown
+    history["rolling_volatility"] = rolling_volatility(returns, window=risk_days).reindex(
+        history.index
+    )
+    history = history.reset_index()
+
+    latest: dict[str, Any] = {
+        "date": pd.Timestamp(latest_row.name),
+        "close": _finite(latest_row.get("close")),
+        "bond_yield_pct": _finite(latest_row.get("bond_yield_pct")),
+        "yield_pctl_preferred": yield_pctl_preferred,
+        "return_1y_pct": _finite(one_year_return),
+        "vol_window_pct": _finite(annualized_volatility(risk_returns)),
+        "max_drawdown_window_pct": _finite(
+            max_drawdown_window(frame["close"], risk_days) * 100.0
+        ),
+        "current_drawdown_pct": _finite(risk_drawdown.iloc[-1] * 100.0),
+        "drawdown_recovery": recovery,
+        "risk_window_years": settings.risk.window_years,
+        "market_heat": None,
+        "panic_score": None,
+        "pe_ttm": None,
+        "pb": None,
+        "dy_pct": None,
+        "graham_margin_pct": None,
+        "temperature": None,
+    }
+    for label, value in percentile_values.items():
+        latest[f"yield_pctl_{label}"] = _finite(value)
+    conclusion = band_for_value(
+        yield_pctl_preferred,
+        settings.report.cheap_percentile_conclusion_bands,
+    )
+    latest["conclusion"] = conclusion
+    latest["conclusion_basis"] = "yield_percentile"
+    return IndexAnalysis(
+        index=index_cfg,
+        history=history,
+        latest=latest,
+        components={},
+        temperature=float("nan"),
+        temperature_coverage=0.0,
+        conclusion=conclusion,
+        warnings=warnings,
+    )
+
+
 def _preferred_percentile(values: Mapping[str, Any]) -> float | None:
     """从多窗口分位中优先选取 10 年，其次全历史，再次 5 年。
 
@@ -315,6 +410,10 @@ def analyze_index(
         )
         frame = merged.set_index("date").sort_index()
         frame.index.name = "date"
+
+    # 债券指数：无 PE/PB/盈利，走收益率分位口径
+    if index_cfg.asset_class == "bond":
+        return _finalize_bond_analysis(index_cfg, frame, settings, warnings)
 
     # 历史股息率：全收益指数 / 价格指数的 12 个月收益差
     lookback = int(settings.valuation.dividend_yield_lookback_days)

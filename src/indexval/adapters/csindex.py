@@ -113,7 +113,7 @@ def parse_index_perf(payload: Mapping[str, Any]) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame(columns=PERF_COLUMNS)
     frame = pd.DataFrame(rows)
-    expected = {"tradeDate", "close", "peg"}
+    expected = {"tradeDate", "close"}
     if not expected.issubset(frame.columns):
         raise DataSourceError(f"index-perf 缺少字段: {sorted(expected - set(frame.columns))}")
     result = pd.DataFrame(

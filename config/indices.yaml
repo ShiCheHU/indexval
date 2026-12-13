@@ -261,3 +261,119 @@ indices:
       etf: "513180"       # 华夏恒生科技ETF(QDII)
       otf: "013402"       # 华夏恒生科技ETF联接A（另有 013403 C 类）
     notes: "估值用蛋卷 HKHSTECH 周频 PE/PB/ROE；价格用 HSI valueHistoryPub（约 5 年）；12083.00 为 HSTECH 全收益，用于推导历史股息率；成交量用华夏恒生科技ETF 513180 代理；2026-12-07 成分由 30 扩至 50"
+
+  - id: csi_all
+    badge: "全指"
+    name: 中证全指
+    category: "大盘"
+    sort_order: 15
+    index_code: "000985"
+    total_return_code: "H00985"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#37474F"
+    funds:
+      etf: "511200"       # 南方中证全指ETF（待验证）
+      otf: null
+    notes: "中证全指（000985），全市场约 5000 只；蛋卷无此指数，PB/ROE 暂缺；行业分类依赖东方财富接口"
+
+  - id: csi_liquor
+    badge: "白酒"
+    name: 中证白酒
+    category: "行业"
+    sort_order: 310
+    index_code: "399997"
+    danjuan_code: "SZ399997"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2008-12-31"
+    enabled: true
+    color: "#8E24AA"
+    funds:
+      etf: null
+      otf: "161725"       # 招商中证白酒指数(LOF)A（场内场外同代码）
+    notes: "中证白酒指数（399997）；PB/ROE 由蛋卷补充；无全收益代码，历史股息率不可用（仅官方当前值）"
+
+  - id: csi_medical
+    badge: "医疗"
+    name: 中证医疗
+    category: "行业"
+    sort_order: 320
+    index_code: "399989"
+    danjuan_code: "SZ399989"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2004-12-31"
+    enabled: true
+    color: "#C2185B"
+    funds:
+      etf: "512170"       # 华宝中证医疗ETF
+      otf: "162412"       # 华宝中证医疗指数(LOF)A（待验证）
+    notes: "中证医疗指数（399989）；PB/ROE 由蛋卷补充；无全收益代码，历史股息率不可用（仅官方当前值）"
+
+  - id: csi_cons_dlv
+    badge: "消费红利"
+    name: 中证消费红利
+    category: "行业"
+    sort_order: 330
+    index_code: "H30094"
+    danjuan_code: "CSIH30094"
+    market: CN
+    currency: CNY
+    provider: csindex
+    benchmark_rate: cn_10y
+    start_date: "2005-12-30"
+    enabled: true
+    color: "#00ACC1"
+    funds:
+      etf: null
+      otf: null
+    notes: "全称“中证主要消费红利指数”（H30094），消费行业高股息股按股息率加权；PB/ROE 由蛋卷补充；无跟踪基金，代码待查"
+
+  - id: spx_cn_div
+    badge: "标普红利"
+    name: 标普红利机会
+    category: "红利"
+    sort_order: 130
+    index_code: "CSPSADRP"
+    danjuan_code: "CSPSADRP"
+    market: CN
+    currency: CNY
+    provider: danjuan
+    price_provider: eastmoney
+    price_code: "1.501029"
+    benchmark_rate: cn_10y
+    start_date: "2017-01-03"
+    enabled: true
+    color: "#B71C1C"
+    funds:
+      etf: "501029"       # 华宝标普中国A股红利机会指数(LOF)A
+      otf: "005125"       # 华宝标普中国A股红利机会指数C（待验证）
+    notes: "标普中国A股红利机会指数（CSPSADRP，注意：不是中证指数，属标普道琼斯）；估值用蛋卷周频；价格用 501029 LOF 场内行情代理；无全收益代码，历史股息率不可用"
+
+  - id: cgb_7_10y
+    badge: "国债"
+    name: 国债及政金债7-10年
+    category: "债"
+    sort_order: 400
+    index_code: "931310"
+    market: CN
+    currency: CNY
+    provider: csindex
+    asset_class: bond
+    benchmark_rate: cn_10y
+    start_date: "2008-01-01"
+    enabled: true
+    color: "#5E35B1"
+    funds:
+      etf: null
+      otf: null
+    notes: "中证国债及政策性金融债7-10年指数（931310，基日 2007-12-31）；债券指数无 PE/PB，估值用 10Y 国债收益率历史分位（收益率越高越便宜）；无跟踪基金"

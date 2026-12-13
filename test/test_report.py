@@ -49,7 +49,7 @@ def test_build_report(tmp_path) -> None:
     assert "格雷厄姆" in summary_text
     assert "市场温度" in summary_text
     assert "恐慌度" in summary_text
-    assert "PE分位" in summary_text
+    assert "PE/收益率分位" in summary_text
     assert "PB分位" in summary_text
     assert "class=\"badge\"" not in summary_text
     assert "沪深300" in detail_text
@@ -159,3 +159,38 @@ def test_build_report_factset_block_sp500_only(tmp_path) -> None:
     assert "外部参考" in detail
     assert "17.5" in detail
     assert "23.7" in detail
+
+
+def test_build_report_bond(tmp_path) -> None:
+    """债券指数：汇总表显示收益率/收益率分位，详情页走债券口径。"""
+    settings = load_settings()
+    indices = {item.id: item for item in load_indices()}
+    dates = pd.bdate_range("2015-01-01", "2026-11-30")
+    n = len(dates)
+    daily = pd.DataFrame(
+        {
+            "date": dates,
+            "close": 120.0 + 20.0 * np.sin(np.linspace(0, 8, n)),
+        }
+    )
+    rates = pd.DataFrame(
+        {
+            "date": dates,
+            "cn_10y": 2.5 + 0.5 * np.sin(np.linspace(0, 30, n)),
+            "us_10y": 4.0,
+        }
+    )
+    analysis = analyze_index(indices["cgb_7_10y"], daily, rates, settings)
+    settings = replace(
+        settings,
+        report=replace(settings.report, include_plotly_inline=False),
+    )
+    paths = build_report([analysis], settings, output_dir=tmp_path, method="graham")
+    summary = paths["summary"].read_text(encoding="utf-8")
+    detail = paths["details"]["cgb_7_10y"].read_text(encoding="utf-8")
+    assert "股息/收益率" in summary
+    assert "PE/收益率分位" in summary
+    assert "国债及政金债7-10年" in summary
+    assert "收益率10Y分位" in detail
+    assert "估值口径" in detail
+    assert "债券指数没有 PE/PB" in detail

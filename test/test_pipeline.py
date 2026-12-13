@@ -324,3 +324,28 @@ def test_conclusion_for_respects_sector_basis(settings) -> None:
     assert conclusion_for("graham", latest, settings) == "合理"
     latest["conclusion_basis"] = "graham"
     assert conclusion_for("graham", latest, settings) == "显著低估"
+
+
+def test_bond_analysis(settings, indices) -> None:
+    """债券指数：无 PE，估值用 10Y 收益率历史分位。"""
+    daily = _synthetic_daily("2015-01-01", "2026-11-30")
+    daily = daily.drop(columns=["pe_ttm", "volume", "turnover", "cons_number"])
+    rates = pd.DataFrame(
+        {
+            "date": daily["date"],
+            "cn_10y": 2.5 + 0.5 * np.sin(np.linspace(0, 30, len(daily))),
+            "us_10y": 4.0,
+        }
+    )
+    analysis = analyze_index(indices["cgb_7_10y"], daily, rates, settings)
+    latest = analysis.latest
+    assert latest["bond_yield_pct"] is not None
+    assert latest["yield_pctl_10y"] is not None
+    assert 0 <= latest["yield_pctl_10y"] <= 100
+    assert latest["pe_ttm"] is None
+    assert latest["conclusion"] in {"低估", "显著低估", "偏低", "合理", "偏高", "高估", "数据不足"}
+    assert latest["conclusion_basis"] == "yield_percentile"
+    assert latest["vol_window_pct"] is not None
+    assert latest["max_drawdown_window_pct"] is not None
+    assert "yield_band_p50" in analysis.history.columns
+    assert any("收益率历史分位" in w for w in analysis.warnings)
