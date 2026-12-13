@@ -168,3 +168,25 @@ def test_stock_sector_roundtrip(tmp_path) -> None:
     assert loaded["ticker"].iloc[0] == "AAPL"
     assert loaded["sector"].iloc[0] == "Technology"
     conn.close()
+
+
+def test_industry_growth_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_industry_growth.duckdb")
+    db.init_schema(conn)
+    frame = pd.DataFrame(
+        {
+            "industry_code": ["000992", "000993"],
+            "growth_pct": [3.2, 8.5],
+            "n_years": [10.0, 10.0],
+            "updated_at": [pd.Timestamp("2026-12-11"), pd.Timestamp("2026-12-11")],
+        }
+    )
+    assert db.upsert_industry_growth(conn, frame) == 2
+    loaded = db.load_industry_growth(conn)
+    assert len(loaded) == 2
+    values = {row["industry_code"]: row["growth_pct"] for _, row in loaded.iterrows()}
+    assert values["000992"] == pytest.approx(3.2)
+    db.upsert_industry_growth(conn, frame.head(1).assign(growth_pct=[3.5]))
+    loaded = db.load_industry_growth(conn)
+    assert len(loaded) == 2
+    conn.close()

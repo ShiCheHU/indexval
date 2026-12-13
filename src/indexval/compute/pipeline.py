@@ -327,6 +327,7 @@ def analyze_index(
     total_return: pd.DataFrame | None = None,
     holdings: pd.DataFrame | None = None,
     industry_metrics: pd.DataFrame | None = None,
+    industry_growth: pd.DataFrame | None = None,
 ) -> IndexAnalysis:
     """计算单个指数的完整分析结果。
 
@@ -342,6 +343,8 @@ def analyze_index(
             用于详情页的持仓表与行业等效合理 PE；可为 None。
         industry_metrics: Damodaran 行业指标（universe/industry/cost_of_equity/
             growth_pct），用于行业等效合理 PE；可为 None。
+        industry_growth: 中证一级行业指数历史盈利增速
+            （industry_code/growth_pct），用于新兴市场行业增速；可为 None。
 
     Returns:
         IndexAnalysis。
@@ -543,6 +546,13 @@ def analyze_index(
                 )
                 growth_latest = _finite(frame["growth_pct_sector"].iloc[-1])
                 try:
+                    growth_lookup: dict[str, float] = {}
+                    if industry_growth is not None and not industry_growth.empty:
+                        growth_lookup = {
+                            str(row["industry_code"]): float(row["growth_pct"])
+                            for _, row in industry_growth.iterrows()
+                            if pd.notna(row.get("growth_pct"))
+                        }
                     sector_result = sector_fair_pe(
                         industry_weights=industry_weights,
                         metrics=industry_metrics,
@@ -563,6 +573,8 @@ def analyze_index(
                             min_coverage=settings.industry.min_sector_coverage,
                         ),
                         total_weight=float(holdings["weight"].sum(min_count=1)),
+                        industry_growth=growth_lookup,
+                        growth_index_map=settings.industry.growth_index_map,
                     )
                     if "updated_at" in industry_metrics.columns:
                         stamps = industry_metrics["updated_at"].dropna()

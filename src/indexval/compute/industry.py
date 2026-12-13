@@ -274,6 +274,42 @@ def _gordon_pe(
     return float(value)
 
 
+def _sector_growth(
+    damodaran_names: list[str],
+    industry_growth: Mapping[str, float] | None,
+    growth_index_map: Mapping[str, str] | None,
+    index_growth_pct: float | None,
+) -> float:
+    """求一个行业映射组的增速。
+
+    优先用中证一级行业指数的历史盈利增速（按 Damodaran 行业名经
+    growth_index_map 映射），缺失时回退到指数级 g。
+
+    Args:
+        damodaran_names: 该标签映射到的 Damodaran 行业名列表。
+        industry_growth: 中证行业指数代码 -> 增速（%）。
+        growth_index_map: Damodaran 行业名 -> 中证行业指数代码。
+        index_growth_pct: 指数级 g（%）。
+
+    Returns:
+        增速（%）；全部缺失时返回 0。
+    """
+    if industry_growth and growth_index_map:
+        values: list[float] = []
+        for name in damodaran_names:
+            code = growth_index_map.get(name)
+            if code is None:
+                continue
+            value = industry_growth.get(code)
+            if value is not None and np.isfinite(value):
+                values.append(float(value))
+        if values:
+            return float(np.mean(values))
+    if index_growth_pct is not None and np.isfinite(index_growth_pct):
+        return float(index_growth_pct)
+    return 0.0
+
+
 def sector_fair_pe(
     industry_weights: Mapping[str, float],
     metrics: pd.DataFrame,
@@ -282,6 +318,8 @@ def sector_fair_pe(
     index_growth_pct: float | None = None,
     params: SectorFairPeParams | None = None,
     total_weight: float | None = None,
+    industry_growth: Mapping[str, float] | None = None,
+    growth_index_map: Mapping[str, str] | None = None,
 ) -> SectorFairPeResult:
     """按行业权重合成指数“等效合理 PE”。
 
@@ -351,14 +389,12 @@ def sector_fair_pe(
             )
             continue
         cost_of_equity = float(sub["cost_of_equity"].mean())
-        if (
-            universe != "us"
-            and params.emerging_uses_index_growth
-            and index_growth_pct is not None
-        ):
-            # Damodaran 没有新兴市场行业增速；统一用指数级 g，避免用美国
-            # 行业增速套中国/香港行业造成失真。
-            growth = float(index_growth_pct)
+        if universe != "us" and params.emerging_uses_index_growth:
+            # Damodaran 没有新兴市场行业增速；用中证一级行业指数的历史
+            # 盈利增速（按 Damodaran 行业映射），缺失时回退到指数级 g。
+            growth = _sector_growth(
+                names, industry_growth, growth_index_map, index_growth_pct
+            )
         elif "growth_pct" in sub.columns and sub["growth_pct"].notna().any():
             growth = float(sub["growth_pct"].mean())
         elif params.fallback_to_index_growth and index_growth_pct is not None:

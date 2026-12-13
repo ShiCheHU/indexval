@@ -84,9 +84,11 @@ _SECTOR_MAP = {
 
 def test_sector_fair_pe_weighted() -> None:
     weights = {"银行": 40.0, "科技": 60.0}
-    result = sector_fair_pe(weights, _sector_metrics(), _SECTOR_MAP, "emerging")
-    # 银行: r=8, g=6 -> g 截断到 5 -> 1.05/0.03 = 35.0
-    # 科技: r=13, g=10 -> g 截断到 5 -> 1.05/0.08 = 13.125
+    result = sector_fair_pe(
+        weights, _sector_metrics(), _SECTOR_MAP, "emerging", index_growth_pct=5.0
+    )
+    # 银行: r=8, g=5 -> 1.05/0.03 = 35.0
+    # 科技: r=13, g=5 -> 1.05/0.08 = 13.125
     assert result.fair_pe == pytest.approx(35.0 * 0.4 + 13.125 * 0.6, abs=0.1)
     assert result.coverage == pytest.approx(1.0)
     assert result.effective_coverage == pytest.approx(1.0)
@@ -104,7 +106,9 @@ def test_sector_fair_pe_spread_cap() -> None:
         }
     )
     weights = {"银行": 100.0}
-    result = sector_fair_pe(weights, metrics, _SECTOR_MAP, "emerging")
+    result = sector_fair_pe(
+        weights, metrics, _SECTOR_MAP, "emerging", index_growth_pct=4.0
+    )
     # r=6, g=4 -> g_eff=min(4, 3.5)=3.5 -> 1.035/0.025 = 41.4
     assert result.fair_pe == pytest.approx(41.4, abs=0.1)
 
@@ -116,6 +120,7 @@ def test_sector_fair_pe_max_pe_cap() -> None:
         _sector_metrics(),
         _SECTOR_MAP,
         "emerging",
+        index_growth_pct=6.0,
         params=SectorFairPeParams(min_spread_pct=0.1, max_fair_pe=30.0),
     )
     # 无上限时应为 1.05/0.03 = 35.0，被截断到 30
@@ -153,8 +158,10 @@ def test_sector_fair_pe_fallback_growth() -> None:
 def test_sector_fair_pe_multi_mapping_mean() -> None:
     mapping = {"银行": ["Banks (Regional)", "Software (Internet)"]}
     weights = {"银行": 100.0}
-    result = sector_fair_pe(weights, _sector_metrics(), mapping, "emerging")
-    # r = (8+13)/2 = 10.5, g = (6+10)/2 = 8 -> 截断到 5 -> 1.05/0.055 = 19.09
+    result = sector_fair_pe(
+        weights, _sector_metrics(), mapping, "emerging", index_growth_pct=8.0
+    )
+    # r = (8+13)/2 = 10.5, g = 8 -> 截断到 5 -> 1.05/0.055 = 19.09
     assert result.fair_pe == pytest.approx(19.09, abs=0.1)
 
 
@@ -204,3 +211,27 @@ def test_sector_fair_pe_growth_clamped() -> None:
     result2 = sector_fair_pe(weights, metrics, {"科技": "Semiconductor"}, "us")
     # g=26.2 -> 截断到 5 -> 1.05/0.057 = 18.42
     assert result2.fair_pe == pytest.approx(18.42, abs=0.1)
+
+
+def test_sector_fair_pe_uses_cn_industry_growth() -> None:
+    """新兴市场行业增速用中证一级行业指数增速（经映射），不再全部相同。"""
+    weights = {"银行": 50.0, "科技": 50.0}
+    growth = {"000992": 3.0, "000993": 8.0}
+    growth_map = {"Banks (Regional)": "000992", "Software (Internet)": "000993"}
+    result = sector_fair_pe(
+        weights, _sector_metrics(), _SECTOR_MAP, "emerging",
+        index_growth_pct=2.0, industry_growth=growth, growth_index_map=growth_map,
+    )
+    by_label = {row["label"]: row for row in result.rows}
+    assert by_label["银行"]["growth_pct"] == pytest.approx(3.0)
+    assert by_label["科技"]["growth_pct"] == pytest.approx(5.0)  # 8 截断到上限 5
+
+
+def test_sector_fair_pe_growth_fallback_to_index() -> None:
+    """行业增速缺失时回退到指数级 g。"""
+    weights = {"银行": 100.0}
+    result = sector_fair_pe(
+        weights, _sector_metrics(), _SECTOR_MAP, "emerging",
+        index_growth_pct=2.0, industry_growth={}, growth_index_map={},
+    )
+    assert result.rows[0]["growth_pct"] == pytest.approx(2.0)

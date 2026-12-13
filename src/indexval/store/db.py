@@ -161,6 +161,14 @@ CREATE TABLE IF NOT EXISTS stock_industry (
     industry VARCHAR,
     fetched_at TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS industry_growth (
+    industry_code VARCHAR PRIMARY KEY,
+    growth_pct DOUBLE,
+    n_years DOUBLE,
+    updated_at DATE,
+    fetched_at TIMESTAMP
+);
 """
 
 
@@ -990,5 +998,66 @@ def load_stock_industries(
         f"SELECT stock_code, industry FROM stock_industry "
         f"WHERE stock_code IN ({placeholders})",
         [str(code) for code in stock_codes],
+    ).df()
+    return frame
+
+
+def upsert_industry_growth(
+    conn: duckdb.DuckDBPyConnection,
+    frame: pd.DataFrame,
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新中证一级行业指数的历史盈利增速。
+
+    Args:
+        conn: DuckDB 连接。
+        frame: 列：industry_code、growth_pct、n_years、updated_at。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if frame.empty:
+        return 0
+    data = pd.DataFrame(
+        {
+            "industry_code": frame["industry_code"].astype(str),
+            "growth_pct": pd.to_numeric(frame.get("growth_pct"), errors="coerce"),
+            "n_years": pd.to_numeric(frame.get("n_years"), errors="coerce"),
+            "updated_at": pd.to_datetime(frame.get("updated_at"), errors="coerce").dt.date,
+            "fetched_at": fetched_at or datetime.now(),
+        }
+    ).dropna(subset=["industry_code"])
+    _register(conn, "_industry_growth_df", data)
+    conn.execute(
+        """
+        INSERT INTO industry_growth AS t
+            (industry_code, growth_pct, n_years, updated_at, fetched_at)
+        SELECT industry_code, growth_pct, n_years, updated_at, fetched_at
+        FROM _industry_growth_df
+        ON CONFLICT (industry_code) DO UPDATE SET
+            growth_pct = excluded.growth_pct,
+            n_years = excluded.n_years,
+            updated_at = excluded.updated_at,
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_industry_growth(
+    conn: duckdb.DuckDBPyConnection,
+) -> pd.DataFrame:
+    """读取中证一级行业指数增速。
+
+    Args:
+        conn: DuckDB 连接。
+
+    Returns:
+        DataFrame，列：industry_code、growth_pct、n_years、updated_at。
+    """
+    frame = conn.execute(
+        "SELECT industry_code, growth_pct, n_years, updated_at "
+        "FROM industry_growth ORDER BY industry_code"
     ).df()
     return frame

@@ -27,7 +27,7 @@ import argparse
 import json
 import logging
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -670,6 +670,89 @@ def _merge_fundamentals(
     return merged.drop(columns=[c for c in ("pe_fund", "pb_fund", "roe_fund") if c in merged.columns])
 
 
+_CSI_INDUSTRY_GROWTH_CODES = {
+    "000986": "能源",
+    "000987": "材料",
+    "000988": "工业",
+    "000989": "可选消费",
+    "000990": "主要消费",
+    "000991": "医药",
+    "000992": "金融",
+    "000993": "信息",
+    "000994": "电信",
+    "000995": "公用",
+}
+
+
+def _fetch_cn_industry_growth(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    max_per_run: int = 3,
+) -> None:
+    """抓取中证全指一级行业指数的历史盈利增速（新兴市场行业增速来源）。
+
+    每个行业指数一次 index-perf 请求；为不挤占中证官网每日配额，
+    每轮最多抓 max_per_run 个、只补没有数据或超过 30 天未更新的行业。
+
+    Args:
+        client: HTTP 客户端。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        max_per_run: 每轮最多抓取的行业数。
+
+    Returns:
+        None
+    """
+    existing = db.load_industry_growth(conn)
+    have = dict(zip(existing["industry_code"], existing["updated_at"])) if not existing.empty else {}
+    stale_before = date.today() - timedelta(days=30)
+    todo = [
+        code
+        for code in _CSI_INDUSTRY_GROWTH_CODES
+        if code not in have or have[code] is None or have[code] < stale_before
+    ]
+    rows = []
+    for code in todo[:max_per_run]:
+        try:
+            frame, raw = fetch_index_perf(client, code, "2011-01-01", date.today())
+            archive_json(settings.project.data_dir, "csindex", f"perf_ind_{code}", raw)
+        except DataSourceError as exc:
+            LOGGER.warning("  行业增速（%s）抓取失败: %s", code, exc)
+            continue
+        implied = frame["close"] / frame["pe_ttm"]
+        valid = implied.dropna().reset_index(drop=True)
+        if len(valid) < 252 * 5:
+            LOGGER.warning("  行业增速（%s）历史不足，跳过", code)
+            continue
+        # 10 年窗口（至少 5 年数据）
+        lookback = min(2520, len(valid) - 1)
+        target = float(valid.iloc[-1])
+        base = float(valid.iloc[-1 - lookback])
+        years = max(lookback / 252.0, 1.0)
+        growth = (target / base) ** (1.0 / years) - 1.0
+        growth = float(np.clip(growth * 100.0, 0.0, 15.0))
+        rows.append(
+            {
+                "industry_code": code,
+                "growth_pct": growth,
+                "n_years": years,
+                "updated_at": pd.Timestamp(frame["date"].max()).date(),
+            }
+        )
+        LOGGER.info(
+            "  行业增速：%s（%s）10Y CAGR %.2f%%",
+            code,
+            _CSI_INDUSTRY_GROWTH_CODES[code],
+            growth,
+        )
+    if rows:
+        db.upsert_industry_growth(conn, pd.DataFrame(rows))
+    remaining = [c for c in todo if c not in [r["industry_code"] for r in rows]]
+    if remaining:
+        LOGGER.info("  行业增速：剩余 %s 个下次补齐", len(remaining))
+
+
 def _fetch_external_references(
     client: HttpClient,
     conn: Any,
@@ -706,6 +789,10 @@ def _fetch_external_references(
         LOGGER.info("Damodaran 行业指标：写入 %s 行（更新于 %s）", count, updated)
     except (DataSourceError, ValueError) as exc:
         LOGGER.warning("Damodaran 行业指标抓取失败: %s", exc)
+    try:
+        _fetch_cn_industry_growth(client, conn, settings)
+    except Exception as exc:  # noqa: BLE001 - 补充数据不阻断主流程
+        LOGGER.warning("中证行业增速抓取失败: %s", exc)
     try:
         result, content, url = fetch_latest_earnings_insight(client)
         archive_bytes(
@@ -1003,6 +1090,7 @@ def _load_analyses(
     try:
         available = set(db.available_daily_indices(conn))
         industry_metrics = db.load_industry_metrics(conn)
+        industry_growth = db.load_industry_growth(conn)
         if industry_metrics.empty:
             LOGGER.warning(
                 "本地没有 Damodaran 行业数据（先运行 fetch），行业等效合理 PE 不可用"
@@ -1030,6 +1118,7 @@ def _load_analyses(
                     total_return,
                     holdings,
                     industry_metrics,
+                    industry_growth,
                 )
             except ValueError as exc:
                 LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)

@@ -193,6 +193,7 @@ Money/
 | `industry.damodaran.fallback_to_index_growth` | `true` | 行业增速缺失时回退到指数级 g |
 | `industry.damodaran.emerging_uses_index_growth` | `true` | 新兴市场统一用指数级 g（Damodaran 无新兴行业增速） |
 | `industry.damodaran.index_growth_window_years` | `10` | 指数级 g 的回看年数（永续模型用长窗口，避免周期低谷失真） |
+| `industry.damodaran.growth_index_map` | 见文件 | Damodaran 行业 → 中证一级行业指数代码（新兴市场行业增速来源） |
 | `industry.damodaran.use_for_conclusion` | `true` | 行业覆盖率达标时用等效合理 PE 出“结论”（否则用原格雷厄姆公式） |
 | `industry.label_map` | 见文件 | 本项目行业标签 → Damodaran 行业名（HSI/国证/Nasdaq ICB/东方财富） |
 | `report.conclusion_bands` | 见文件 | 格雷厄姆边际/分位的结论阈值 |
@@ -345,7 +346,7 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 ```
 
 - `r`：Damodaran 行业股权成本（每年 1 月更新）。美国指数用 `us` 口径，中国/香港用 `emerging` 口径（含国家风险溢价）。
-- `g`：美国口径用 Damodaran 行业基本面增速（ROE × 留存率）；新兴市场口径统一用指数级 g（Damodaran 不发布新兴行业增速，用美国行业增速套中国/香港会失真，可在 `emerging_uses_index_growth` 关闭）。指数级 g 默认取 **10 年**隐含盈利 CAGR（`index_growth_window_years`，历史不足时自动用可用长度）——永续模型适合长窗口，5 年窗口会把盈利周期低谷当成零增长。增速截断到 `growth_min_pct`–`growth_max_pct`（默认 0–5%），负增速按 0 计。
+- `g`：美国口径用 Damodaran 行业基本面增速（ROE × 留存率）；新兴市场口径用**中证全指一级行业指数**（能源/材料/工业/可选/消费/医药/金融/信息/电信/公用，代码 000986–000995）的历史隐含盈利增速——每个 Damodaran 行业经 `growth_index_map` 归到对应中证一级行业，行业数据未抓取/缺失时回退到指数级 g（Damodaran 不发布新兴行业增速，用美国行业增速套中国/香港会失真）。指数级 g 默认取 **10 年**隐含盈利 CAGR（`index_growth_window_years`，历史不足时自动用可用长度）——永续模型适合长窗口，5 年窗口会把盈利周期低谷当成零增长。增速截断到 `growth_min_pct`–`growth_max_pct`（默认 0–5%），负增速按 0 计。
 - **保护参数**：`g` 被限制在 `r − min_spread_pct`（默认 2.5pp）以下，防止 r≈g 时合理 PE 爆炸；结果同时受 `graham.max_fair_pe`（默认 60）上限约束。
 - **覆盖率门槛**：有行业标签且可映射的权重占总权重 ≥ `industry.min_sector_coverage`（默认 80%）才输出；不足时回退到原格雷厄姆公式并在数据提示中说明。
 - **口径说明**：行业标签来自各数据源（HSI 行业、国证行业、Nasdaq ICB、东方财富行业），映射到最接近的 Damodaran 行业是近似值（`industry.label_map` 可调）；权重用市值权重近似（精确口径需要行业盈利）。创业板因只有前十大权重（覆盖约 48%）暂不输出。

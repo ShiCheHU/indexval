@@ -203,6 +203,7 @@ class IndustrySettings:
     damodaran_index_growth_window_years: float = 10.0  # 指数级 g 的回看年数（永续模型用更长窗口）
     damodaran_use_for_conclusion: bool = True  # 覆盖率达标时优先用于结论
     label_map: Mapping[str, str | list[str]] = field(default_factory=dict)
+    growth_index_map: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -481,6 +482,12 @@ def load_settings(path: str | Path | None = None, project_root: str | Path | Non
             damodaran_raw.get("use_for_conclusion", True)
         ),
         label_map=label_map,
+        growth_index_map={
+            str(k): str(v)
+            for k, v in (industry_raw.get("damodaran", {}) or {}).get(
+                "growth_index_map", {}
+            ).items()
+        },
     )
     if not 0 < industry.min_sector_coverage <= 1:
         raise ConfigError("industry.min_sector_coverage 必须在 (0, 1] 内")
