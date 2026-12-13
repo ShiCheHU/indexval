@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from io import BytesIO
 from typing import Any, Mapping
 
 import pandas as pd
@@ -211,3 +212,71 @@ def fetch_cni_constituents(
     }
     payload = client.get_json(CNI_CONS_URL, params=params)
     return parse_cni_constituents(payload), payload
+
+
+CNI_FULL_URL = "https://www.cnindex.com.cn/sample-detail/download"
+
+
+def parse_cni_full_constituents(content: bytes) -> pd.DataFrame:
+    """解析国证完整成分表 Excel（sample-detail/download 导出）。
+
+    国证公开的权重只有前十大，其余成分权重为“--”（本函数置为 NaN）。
+
+    Args:
+        content: Excel 字节（.xls）。
+
+    Returns:
+        DataFrame，列与 CONS_COLUMNS 一致；无权重成分的 weight 为 NaN。
+
+    Raises:
+        DataSourceError: 文件结构异常。
+    """
+    try:
+        raw = pd.read_excel(BytesIO(content), header=None)
+    except Exception as exc:  # pragma: no cover - 由 Excel 解析器决定异常
+        raise DataSourceError(f"国证成分 Excel 解析失败: {exc}") from exc
+    if raw.empty or raw.shape[1] < 5:
+        raise DataSourceError("国证成分 Excel 结构异常")
+    header = [str(value).strip() for value in raw.iloc[0].tolist()]
+    if header[0] != "日期" or header[1] != "样本代码":
+        raise DataSourceError(f"国证成分 Excel 表头异常: {header[:3]}")
+    data = raw.iloc[1:].copy()
+    data.columns = ["date", "stock_code", "stock_name", "industry", "weight"]
+    frame = pd.DataFrame(
+        {
+            "date": pd.to_datetime(data["date"], errors="coerce"),
+            "stock_code": data["stock_code"].astype(str).str.strip(),
+            "stock_name": data["stock_name"].astype(str).str.strip(),
+            "exchange": "CN",
+            "industry": data["industry"].astype(str).str.strip(),
+            "weight": pd.to_numeric(data["weight"], errors="coerce"),
+        }
+    )
+    frame = frame.dropna(subset=["date", "stock_code"]).drop_duplicates(
+        subset=["stock_code"], keep="last"
+    )
+    return frame.reset_index(drop=True)[CONS_COLUMNS]
+
+
+def fetch_cni_full_constituents(
+    client: HttpClient,
+    index_code: str,
+) -> tuple[pd.DataFrame, bytes]:
+    """抓取国证指数完整成分表（全部成分 + 行业；权重仅前十大公开）。
+
+    Args:
+        client: HTTP 客户端。
+        index_code: 国证指数代码，如 399006。
+
+    Returns:
+        (DataFrame, 原始 Excel 字节)。
+
+    Raises:
+        DataSourceError: 请求或解析失败。
+    """
+    content = client.get_bytes(
+        CNI_FULL_URL,
+        params={"indexcode": str(index_code)},
+        headers={"Referer": "https://www.cnindex.com.cn/"},
+    )
+    return parse_cni_full_constituents(content), content

@@ -526,9 +526,9 @@ def analyze_index(
             else ""
         )
         if holdings_source == "cni":
-            # 国证 sample-detail 只有前十大权重（约覆盖一半），合成结果不可信
+            # 国证官网只公开前十大权重（约覆盖一半），合成结果不可信
             warnings.append(
-                "持仓仅为国证前十大权重（覆盖约一半），行业等效合理 PE 不输出"
+                "国证仅公开前十大权重（覆盖约一半），行业等效合理 PE 不输出"
             )
         else:
             labeled = holdings[holdings["industry"].notna()]

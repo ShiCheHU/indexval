@@ -381,6 +381,7 @@ def upsert_weights(
             "weight": pd.to_numeric(frame["weight"], errors="coerce"),
             "industry": (
                 frame["industry"].astype(str)
+                .replace({"": None, "nan": None, "None": None, "-": None})
                 if "industry" in frame.columns
                 else None
             ),

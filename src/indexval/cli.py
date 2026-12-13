@@ -36,7 +36,7 @@ import pandas as pd
 
 from indexval.adapters.base import DataSourceError, HttpClient
 from indexval.adapters.cni import (
-    fetch_cni_constituents,
+    fetch_cni_full_constituents,
     fetch_cni_index_history,
 )
 from indexval.adapters.csindex import (
@@ -452,7 +452,7 @@ def _normalize_holdings(frame: pd.DataFrame, exchange: str) -> pd.DataFrame:
         result["industry"] = frame["industry"].astype(str).replace(
             {"": None, "nan": None, "None": None, "-": None}
         )
-    return result.dropna(subset=["date", "stock_code", "weight"])
+    return result.dropna(subset=["date", "stock_code"])
 
 
 def _fetch_holdings_for_index(
@@ -474,8 +474,14 @@ def _fetch_holdings_for_index(
     """
     index_id = index_cfg.id
     if index_id == "chinext":
-        frame, raw = fetch_cni_constituents(client, index_cfg.index_code)
-        archive_json(settings.project.data_dir, "cni", f"cons_{index_cfg.index_code}", raw)
+        frame, content = fetch_cni_full_constituents(client, index_cfg.index_code)
+        archive_bytes(
+            settings.project.data_dir,
+            "cni",
+            f"cons_{index_cfg.index_code}",
+            content,
+            suffix=".xls",
+        )
         source = "cni"
     elif index_id == "ndx100":
         frame, raw = fetch_qqq_holdings()

@@ -111,7 +111,8 @@ table.summary td:first-child { position: sticky; left: 0; z-index: 1; background
 table.summary tbody tr { background: var(--panel); cursor: pointer; transition: background .12s ease; }
 table.summary tbody tr:hover { background: #f8fafc; }
 table.summary tbody tr:hover td:first-child { background: #f8fafc; }
-table.summary td.name { font-weight: 600; }
+table.summary td.name { font-weight: 600; max-width: 10em; overflow: hidden; text-overflow: ellipsis; }
+table.summary th:first-child { max-width: 10em; overflow: hidden; text-overflow: ellipsis; }
 td.conclusion .sub { display: block; font-size: 10px; color: var(--muted); font-weight: 400; margin-top: 2px; }
 tr.tone-good td.conclusion { color: var(--good); font-weight: 700; }
 tr.tone-mild td.conclusion { color: var(--mild-good); font-weight: 700; }
@@ -466,7 +467,7 @@ def _summary_row(
         yield_pctl = latest.get("yield_pctl_preferred")
         return f"""
 <tr class="tone-{_tone(conclusion)}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
-  <td class="name" data-sort="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
+  <td class="name" data-sort="{html.escape(analysis.index.name)}" title="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
   <td class="conclusion">{html.escape(conclusion)}</td>
   <td {_sort_attr(yield_value)}>{_fmt(yield_value, 2, '%')}</td>
   <td {_sort_attr(yield_pctl)}>{_fmt(yield_pctl, 0, '%')}</td>
@@ -478,7 +479,7 @@ def _summary_row(
     tone = _tone(conclusion)
     return f"""
 <tr class="tone-{tone}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
-  <td class="name" data-sort="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
+  <td class="name" data-sort="{html.escape(analysis.index.name)}" title="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
   <td class="conclusion" {_sort_attr(conclusion if not _is_num(conclusion) else None)}>{html.escape(conclusion)}</td>
   <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
   <td {_sort_attr(latest.get('pe_pctl_10y'))}>{_fmt(latest.get('pe_pctl_10y'), 0, '%')}</td>
@@ -770,7 +771,7 @@ def _holdings_block(analysis: IndexAnalysis) -> str:
 
     frame = holdings.copy()
     frame["weight"] = pd.to_numeric(frame["weight"], errors="coerce")
-    frame = frame.dropna(subset=["weight"]).sort_values("weight", ascending=False)
+    frame = frame.sort_values("weight", ascending=False, na_position="last")
     if frame.empty:
         return (
             '<h2>持仓权重</h2>'
@@ -779,7 +780,7 @@ def _holdings_block(analysis: IndexAnalysis) -> str:
 
     source_labels = {
         "csindex": "中证指数",
-        "cni": "国证指数（仅前十大权重）",
+        "cni": "国证指数（权重仅前十大公开）",
         "qqq": "Invesco QQQ",
         "ssga": "SPDR SPY",
         "hsi": "恒生指数公司",
@@ -787,17 +788,22 @@ def _holdings_block(analysis: IndexAnalysis) -> str:
     source = str(frame["source"].iloc[0]) if "source" in frame.columns else ""
     source_label = source_labels.get(source, source or "—")
     as_of = _date_text(frame["as_of"].iloc[0]) if "as_of" in frame.columns else "—"
-    total = frame["weight"].sum()
+    total = frame["weight"].sum(min_count=1)
+    weighted = int(frame["weight"].notna().sum())
     rows = "".join(
         f"<tr><td>{rank}</td><td>{html.escape(str(row.get('stock_code', '')))}</td>"
         f"<td>{html.escape(str(row.get('stock_name', '')))}</td>"
         f"<td>{_fmt(row.get('weight'), 2, '%')}</td></tr>"
         for rank, (_, row) in enumerate(frame.iterrows(), start=1)
     )
+    total_note = (
+        f"共 {len(frame)} 只（{weighted} 只有公开权重）；"
+        f"有权重合计：{_fmt(total, 2, '%')}；来源：{html.escape(source_label)}。"
+    )
     return f"""
 <h2>持仓权重</h2>
 <div class="panel panel-body">
-  <p class="note">数据日期：{as_of}；共 {len(frame)} 只；来源：{html.escape(source_label)}；权重合计：{_fmt(total, 2, '%')}。</p>
+  <p class="note">数据日期：{as_of}；{total_note}</p>
   <div class="holdings-wrap">
     <table class="holdings">
       <thead><tr><th>#</th><th>代码</th><th>名称</th><th>权重</th></tr></thead>
@@ -920,8 +926,18 @@ def _chart_layout(title: str, settings: Settings, history: pd.DataFrame) -> dict
         "template": "plotly_white",
         "hovermode": "x unified",
         "height": 380,
-        "margin": {"l": 55, "r": 55, "t": 55, "b": 40},
-        "legend": {"orientation": "h", "y": 1.02, "x": 0.0},
+        # 顶部留足空间给标题；图例放在绘图区顶部内侧，窄屏换行时向
+        # 图内延展，不会与标题重叠。
+        "margin": {"l": 55, "r": 55, "t": 110, "b": 40},
+        "legend": {
+            "orientation": "h",
+            "y": 1.0,
+            "x": 0.0,
+            "xanchor": "left",
+            "yanchor": "top",
+            "bgcolor": "rgba(255,255,255,0.75)",
+            "font": {"size": 11},
+        },
         "xaxis": {"rangeslider": {"visible": True}, "type": "date"},
     }
     if not history.empty:

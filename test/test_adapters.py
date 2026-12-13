@@ -7,6 +7,7 @@ from io import BytesIO
 import pandas as pd
 import pytest
 
+from indexval.adapters.base import DataSourceError
 from indexval.adapters.eastmoney import parse_eastmoney_history
 from indexval.adapters.ssga import parse_spy_holdings
 from indexval.adapters.cni import parse_cni_constituents
@@ -343,3 +344,35 @@ def test_parse_nasdaq_screener() -> None:
     assert frame["ticker"].tolist() == ["AAPL", "JPM", "AAC.U"]
     assert frame["sector"].tolist() == ["Technology", "Finance", ""]
     assert frame["industry"].iloc[1] == "Major Banks"
+
+
+def test_parse_cni_full_constituents() -> None:
+    from indexval.adapters.cni import parse_cni_full_constituents
+    raw = pd.DataFrame(
+        [
+            ["日期", "样本代码", "样本简称", "所属行业", "权重（%）"],
+            ["2026-12-11", "300750", "宁德时代", "工业", 13.35],
+            ["2026-12-11", "300308", "中际旭创", "电信业务", 8.88],
+            ["2026-12-11", "300888", "稳健医疗", "可选消费", "--"],
+        ]
+    )
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        raw.to_excel(writer, index=False, header=False)
+    frame = parse_cni_full_constituents(buffer.getvalue())
+    assert len(frame) == 3
+    assert frame["stock_code"].tolist() == ["300750", "300308", "300888"]
+    assert frame["industry"].tolist() == ["工业", "电信业务", "可选消费"]
+    assert frame["weight"].tolist()[:2] == pytest.approx([13.35, 8.88])
+    assert pd.isna(frame["weight"].iloc[2])
+    assert pd.Timestamp(frame["date"].iloc[0]).date().isoformat() == "2026-12-11"
+
+
+def test_parse_cni_full_constituents_bad_header() -> None:
+    from indexval.adapters.cni import parse_cni_full_constituents
+    raw = pd.DataFrame([["a", "b", "c", "d", "e"]])
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        raw.to_excel(writer, index=False, header=False)
+    with pytest.raises(DataSourceError):
+        parse_cni_full_constituents(buffer.getvalue())
