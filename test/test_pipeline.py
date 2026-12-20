@@ -349,3 +349,48 @@ def test_bond_analysis(settings, indices) -> None:
     assert latest["max_drawdown_window_pct"] is not None
     assert "yield_band_p50" in analysis.history.columns
     assert any("收益率历史分位" in w for w in analysis.warnings)
+
+
+def test_etf_analysis_uses_snapshot(settings, indices) -> None:
+    """美股 ETF：估值来自发行商快照，风险/情绪来自日线，结论为数据不足。"""
+    daily = _synthetic_daily("2016-12-19", "2026-11-30")
+    daily = daily.drop(columns=["pe_ttm", "turnover", "cons_number"])
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    snapshot = {
+        "ticker": "SCHD",
+        "pe": 18.21,
+        "pb": 3.91,
+        "dividend_yield_pct": 2.98,
+        "sec_yield_pct": 3.30,
+        "eps_growth_pct": None,
+        "expense_pct": 0.06,
+        "roe_pct": 33.74,
+        "as_of": pd.Timestamp("2026-11-30").date(),
+        "source": "schwab",
+    }
+    analysis = analyze_index(
+        indices["schd"], daily, rates, settings, etf_snapshot=snapshot
+    )
+    latest = analysis.latest
+    assert latest["pe_ttm"] == pytest.approx(18.21)
+    assert latest["pb"] == pytest.approx(3.91)
+    assert latest["dy_pct"] == pytest.approx(2.98)
+    assert latest["sec_yield_pct"] == pytest.approx(3.30)
+    assert latest["roe_pct"] == pytest.approx(33.74)
+    assert latest["snapshot_source"] == "schwab"
+    assert latest["conclusion"] == "数据不足"
+    assert latest["conclusion_basis"] == "etf_snapshot"
+    assert latest["vol_window_pct"] is not None
+    assert latest["market_heat"] is not None
+    assert latest["panic_score"] is not None
+    assert any("当前估值快照" in w for w in analysis.warnings)
+    assert "drawdown" in analysis.history.columns
+
+
+def test_etf_analysis_without_snapshot(settings, indices) -> None:
+    daily = _synthetic_daily("2016-12-19", "2026-11-30")
+    daily = daily.drop(columns=["pe_ttm", "turnover", "cons_number"])
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    analysis = analyze_index(indices["spyd"], daily, rates, settings)
+    assert analysis.latest["pe_ttm"] is None
+    assert any("未获取到 ETF 估值快照" in w for w in analysis.warnings)

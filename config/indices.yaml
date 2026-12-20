@@ -377,3 +377,114 @@ indices:
       etf: null
       otf: null
     notes: "中证国债及政策性金融债7-10年指数（931310，基日 2007-12-31）；债券指数无 PE/PB，估值用 10Y 国债收益率历史分位（收益率越高越便宜）；无跟踪基金"
+
+  # ===== 美股红利 ETF（发行商估值快照，无历史 PE 序列）=====
+  - id: spyd
+    badge: "SPYD"
+    name: "SPYD 标普500高息"
+    category: "红利"
+    sort_order: 141
+    index_code: "SPYD"
+    market: US
+    currency: USD
+    provider: etf
+    asset_class: etf
+    price_provider: nasdaq
+    price_code: "SPYD"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#1B5E20"
+    funds:
+      etf: null
+      otf: null
+    notes: "SPDR Portfolio S&P 500 High Dividend ETF，跟踪 S&P 500 High Dividend Index；估值快照来自 SSGA 官网（PE/PB/股息率/费用率）；发行商无历史 PE 序列，不计算分位与格雷厄姆合理 PE"
+
+  - id: sdy
+    badge: "SDY"
+    name: "SDY 高股息贵族"
+    category: "红利"
+    sort_order: 142
+    index_code: "SDY"
+    market: US
+    currency: USD
+    provider: etf
+    asset_class: etf
+    price_provider: nasdaq
+    price_code: "SDY"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#2E7D32"
+    funds:
+      etf: null
+      otf: null
+    notes: "SPDR S&P Dividend ETF，跟踪 S&P High Yield Dividend Aristocrats Index；估值快照来自 SSGA 官网；发行商无历史 PE 序列，不计算分位与格雷厄姆合理 PE"
+
+  - id: nobl
+    badge: "NOBL"
+    name: "NOBL 标普500贵族"
+    category: "红利"
+    sort_order: 143
+    index_code: "NOBL"
+    market: US
+    currency: USD
+    provider: etf
+    asset_class: etf
+    price_provider: nasdaq
+    price_code: "NOBL"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#388E3C"
+    funds:
+      etf: null
+      otf: null
+    notes: "ProShares S&P 500 Dividend Aristocrats ETF，跟踪 S&P 500 Dividend Aristocrats Index；ProShares 官网被 Cloudflare 拦截，估值快照用 Robinhood 基金页（PE/股息率）；发行商无历史 PE 序列，不计算分位与格雷厄姆合理 PE"
+
+  - id: schd
+    badge: "SCHD"
+    name: "SCHD 红利质量"
+    category: "红利"
+    sort_order: 144
+    index_code: "SCHD"
+    market: US
+    currency: USD
+    provider: etf
+    asset_class: etf
+    price_provider: nasdaq
+    price_code: "SCHD"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#43A047"
+    funds:
+      etf: null
+      otf: null
+    notes: "Schwab U.S. Dividend Equity ETF，跟踪 Dow Jones U.S. Dividend 100 Index；估值快照来自 Schwab 官网（PE/PB/ROE/股息率，约月末更新）；发行商无历史 PE 序列，不计算分位与格雷厄姆合理 PE"
+
+  - id: dvy
+    badge: "DVY"
+    name: "DVY 精选红利"
+    category: "红利"
+    sort_order: 145
+    index_code: "DVY"
+    market: US
+    currency: USD
+    provider: etf
+    asset_class: etf
+    price_provider: nasdaq
+    price_code: "DVY"
+    price_asset_class: "etf"
+    benchmark_rate: us_10y
+    start_date: "2016-01-01"
+    enabled: true
+    color: "#66BB6A"
+    funds:
+      etf: null
+      otf: null
+    notes: "iShares Select Dividend ETF，跟踪 Dow Jones U.S. Select Dividend Index；估值快照来自 iShares 官网；发行商无历史 PE 序列，不计算分位与格雷厄姆合理 PE"

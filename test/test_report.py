@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from indexval.compute.pipeline import analyze_index
 from indexval.config import load_indices, load_settings
@@ -194,3 +195,79 @@ def test_build_report_bond(tmp_path) -> None:
     assert "收益率10Y分位" in detail
     assert "估值口径" in detail
     assert "债券指数没有 PE/PB" in detail
+
+
+def test_perf_figure_rebased_to_window_start() -> None:
+    from indexval.viz.report import _build_perf_figure
+
+    settings = load_settings()
+    dates = pd.bdate_range("2020-01-01", "2026-11-30")
+    closes = np.linspace(100.0, 200.0, len(dates))
+    history = pd.DataFrame({"date": dates, "close": closes})
+    fig = _build_perf_figure(history, settings)
+    y = np.asarray(fig.data[0].y)
+    assert y[0] == pytest.approx(0.0)
+    assert y[-1] == pytest.approx((closes[-1] / closes[0] - 1) * 100, abs=0.01)
+    assert "业绩走势" in fig.layout.title.text
+    # customdata 保存原始收盘价，供前端切换区间时重算基准
+    assert list(fig.data[0].customdata) == pytest.approx(closes.tolist())
+
+
+def test_detail_contains_perf_chart_and_rebase_js(tmp_path) -> None:
+    settings, analysis = _analysis()
+    settings = replace(
+        settings,
+        report=replace(settings.report, include_plotly_inline=False),
+    )
+    paths = build_report([analysis], settings, output_dir=tmp_path, method="graham")
+    detail = paths["details"]["csi300"].read_text(encoding="utf-8")
+    assert 'id="chart-perf"' in detail
+    assert "chart-perf" in detail
+    assert "yaxis.range" in detail
+
+
+def test_build_report_etf(tmp_path) -> None:
+    """ETF：汇总行显示快照 PE/PB，详情页有业绩走势与估值快照。"""
+    settings = load_settings()
+    indices = {item.id: item for item in load_indices()}
+    dates = pd.bdate_range("2016-12-19", "2026-11-30")
+    n = len(dates)
+    daily = pd.DataFrame(
+        {
+            "date": dates,
+            "close": 50.0 * np.exp(np.linspace(0, 0.6, n)),
+            "volume": 1e6 * (1 + 0.2 * np.sin(np.linspace(0, 25, n))),
+        }
+    )
+    rates = pd.DataFrame({"date": dates, "cn_10y": 2.5, "us_10y": 4.0})
+    snapshot = {
+        "ticker": "SCHD",
+        "pe": 18.21,
+        "pb": 3.91,
+        "dividend_yield_pct": 2.98,
+        "sec_yield_pct": 3.30,
+        "eps_growth_pct": None,
+        "expense_pct": 0.06,
+        "roe_pct": 33.74,
+        "as_of": pd.Timestamp("2026-11-30").date(),
+        "source": "schwab",
+    }
+    analysis = analyze_index(
+        indices["schd"], daily, rates, settings, etf_snapshot=snapshot
+    )
+    settings = replace(
+        settings,
+        report=replace(settings.report, include_plotly_inline=False),
+    )
+    paths = build_report([analysis], settings, output_dir=tmp_path, method="graham")
+    summary = paths["summary"].read_text(encoding="utf-8")
+    detail = paths["details"]["schd"].read_text(encoding="utf-8")
+    assert "SCHD 红利质量" in summary
+    assert "18.21" in summary
+    assert "3.91" in summary
+    assert "ETF 行" in summary
+    assert "估值快照" in detail
+    assert "18.21" in detail
+    assert "Schwab" in detail
+    assert 'id="chart-perf"' in detail
+    assert "业绩走势" in detail

@@ -53,6 +53,7 @@ from indexval.adapters.eastmoney import (
     fetch_eastmoney_history,
     fetch_stock_industries,
 )
+from indexval.adapters.etf import fetch_etf_snapshot
 from indexval.adapters.factset import (
     factset_db_rows,
     fetch_latest_earnings_insight,
@@ -61,7 +62,11 @@ from indexval.adapters.hsi import (
     fetch_hsi_constituents,
     fetch_hsi_index_history,
 )
-from indexval.adapters.nasdaq import fetch_nasdaq_history, fetch_nasdaq_screener
+from indexval.adapters.nasdaq import (
+    fetch_nasdaq_history,
+    fetch_nasdaq_history_curl,
+    fetch_nasdaq_screener,
+)
 from indexval.adapters.qqq import fetch_qqq_holdings
 from indexval.adapters.rates import fetch_eastmoney_yields
 from indexval.adapters.sina import fetch_sina_vix
@@ -706,7 +711,7 @@ def _fetch_cn_industry_growth(
     """
     existing = db.load_industry_growth(conn)
     have = dict(zip(existing["industry_code"], existing["updated_at"])) if not existing.empty else {}
-    stale_before = date.today() - timedelta(days=30)
+    stale_before = pd.Timestamp(date.today() - timedelta(days=30))
     todo = [
         code
         for code in _CSI_INDUSTRY_GROWTH_CODES
@@ -984,6 +989,62 @@ def _enrich_cn_industries(
     return merged
 
 
+def _fetch_etf_index(
+    client: HttpClient,
+    conn: Any,
+    settings: Settings,
+    index_cfg: Any,
+    today: date,
+) -> None:
+    """抓取美股 ETF：Nasdaq 行情 + 发行商当前估值快照。
+
+    Args:
+        client: HTTP 客户端（保留给统一签名；ETF 行情走 curl_cffi）。
+        conn: DuckDB 连接。
+        settings: 全局配置。
+        index_cfg: 指数配置（provider=etf）。
+        today: 结束日期。
+
+    Returns:
+        None
+
+    Raises:
+        DataSourceError: 行情抓取失败。
+    """
+    symbol = index_cfg.price_code or index_cfg.index_code
+    LOGGER.info("抓取 %s（ETF %s）...", index_cfg.name, symbol)
+    price, raw = fetch_nasdaq_history_curl(
+        symbol,
+        index_cfg.start_date,
+        today,
+        asset_class=index_cfg.price_asset_class or "etf",
+    )
+    if price.empty:
+        raise DataSourceError(f"{index_cfg.name}: Nasdaq 行情为空")
+    archive_json(settings.project.data_dir, "nasdaq", f"{symbol}_daily", raw)
+    count = db.upsert_index_daily(conn, index_cfg.id, price, source="nasdaq")
+    LOGGER.info(
+        "  行情：%s 行（%s ~ %s）",
+        count,
+        price["date"].min().date(),
+        price["date"].max().date(),
+    )
+    try:
+        snapshot = fetch_etf_snapshot(index_cfg.index_code)
+    except (DataSourceError, ValueError, OSError) as exc:
+        LOGGER.warning("  %s 的估值快照抓取失败: %s", index_cfg.name, exc)
+        return
+    db.upsert_etf_valuation(conn, index_cfg.id, snapshot)
+    LOGGER.info(
+        "  估值快照：PE=%s PB=%s 股息率=%s%%（%s，%s）",
+        snapshot.get("pe"),
+        snapshot.get("pb"),
+        snapshot.get("dividend_yield_pct"),
+        snapshot.get("as_of"),
+        snapshot.get("source"),
+    )
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
     """执行抓取并写入本地数据库。
 
@@ -1056,6 +1117,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
                 )
             elif index_cfg.provider == "danjuan":
                 _fetch_danjuan_index(client, conn, settings, index_cfg, today)
+            elif index_cfg.provider == "etf":
+                _fetch_etf_index(client, conn, settings, index_cfg, today)
             else:
                 LOGGER.info(
                     "跳过 %s：provider=%s 尚未实现", index_cfg.name, index_cfg.provider
@@ -1108,6 +1171,11 @@ def _load_analyses(
             total_return = db.load_index_total_return(conn, index_cfg.id, start=start)
             official = db.load_latest_valuation(conn, index_cfg.id)
             holdings = db.load_weights(conn, index_cfg.id)
+            etf_snapshot = (
+                db.load_etf_valuation(conn, index_cfg.id)
+                if index_cfg.asset_class == "etf"
+                else None
+            )
             try:
                 analysis = analyze_index(
                     index_cfg,
@@ -1119,6 +1187,7 @@ def _load_analyses(
                     holdings,
                     industry_metrics,
                     industry_growth,
+                    etf_snapshot=etf_snapshot,
                 )
             except ValueError as exc:
                 LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)

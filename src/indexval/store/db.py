@@ -169,6 +169,21 @@ CREATE TABLE IF NOT EXISTS industry_growth (
     updated_at DATE,
     fetched_at TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS etf_valuation (
+    index_id VARCHAR PRIMARY KEY,
+    ticker VARCHAR,
+    as_of DATE,
+    pe DOUBLE,
+    pb DOUBLE,
+    dividend_yield_pct DOUBLE,
+    sec_yield_pct DOUBLE,
+    eps_growth_pct DOUBLE,
+    expense_pct DOUBLE,
+    roe_pct DOUBLE,
+    source VARCHAR,
+    fetched_at TIMESTAMP
+);
 """
 
 
@@ -1061,3 +1076,122 @@ def load_industry_growth(
         "FROM industry_growth ORDER BY industry_code"
     ).df()
     return frame
+
+
+def upsert_etf_valuation(
+    conn: duckdb.DuckDBPyConnection,
+    index_id: str,
+    snapshot: Mapping[str, Any],
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新美股 ETF 估值快照（发行商当前值，无历史）。
+
+    Args:
+        conn: DuckDB 连接。
+        index_id: 指数 id（如 spyd）。
+        snapshot: 快照字典，见 adapters.etf.fetch_etf_snapshot。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数（0 或 1）。
+    """
+    if not snapshot:
+        return 0
+    row = pd.DataFrame(
+        [
+            {
+                "index_id": str(index_id),
+                "ticker": str(snapshot.get("ticker") or index_id).upper(),
+                "as_of": pd.to_datetime(snapshot.get("as_of"), errors="coerce").date()
+                if snapshot.get("as_of") is not None
+                else None,
+                "pe": pd.to_numeric(snapshot.get("pe"), errors="coerce"),
+                "pb": pd.to_numeric(snapshot.get("pb"), errors="coerce"),
+                "dividend_yield_pct": pd.to_numeric(
+                    snapshot.get("dividend_yield_pct"), errors="coerce"
+                ),
+                "sec_yield_pct": pd.to_numeric(
+                    snapshot.get("sec_yield_pct"), errors="coerce"
+                ),
+                "eps_growth_pct": pd.to_numeric(
+                    snapshot.get("eps_growth_pct"), errors="coerce"
+                ),
+                "expense_pct": pd.to_numeric(
+                    snapshot.get("expense_pct"), errors="coerce"
+                ),
+                "roe_pct": pd.to_numeric(snapshot.get("roe_pct"), errors="coerce"),
+                "source": str(snapshot.get("source") or ""),
+                "fetched_at": fetched_at or datetime.now(),
+            }
+        ]
+    )
+    _register(conn, "_etf_valuation_df", row)
+    conn.execute(
+        """
+        INSERT INTO etf_valuation AS t
+            (index_id, ticker, as_of, pe, pb, dividend_yield_pct, sec_yield_pct,
+             eps_growth_pct, expense_pct, roe_pct, source, fetched_at)
+        SELECT index_id, ticker, as_of, pe, pb, dividend_yield_pct, sec_yield_pct,
+               eps_growth_pct, expense_pct, roe_pct, source, fetched_at
+        FROM _etf_valuation_df
+        ON CONFLICT (index_id) DO UPDATE SET
+            ticker = excluded.ticker,
+            as_of = COALESCE(excluded.as_of, t.as_of),
+            pe = COALESCE(excluded.pe, t.pe),
+            pb = COALESCE(excluded.pb, t.pb),
+            dividend_yield_pct = COALESCE(excluded.dividend_yield_pct, t.dividend_yield_pct),
+            sec_yield_pct = COALESCE(excluded.sec_yield_pct, t.sec_yield_pct),
+            eps_growth_pct = COALESCE(excluded.eps_growth_pct, t.eps_growth_pct),
+            expense_pct = COALESCE(excluded.expense_pct, t.expense_pct),
+            roe_pct = COALESCE(excluded.roe_pct, t.roe_pct),
+            source = excluded.source,
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(row)
+
+
+def load_etf_valuation(
+    conn: duckdb.DuckDBPyConnection,
+    index_id: str,
+) -> dict[str, Any] | None:
+    """读取美股 ETF 估值快照。
+
+    Args:
+        conn: DuckDB 连接。
+        index_id: 指数 id（如 spyd）。
+
+    Returns:
+        快照字典（ticker、as_of、pe、pb、dividend_yield_pct、sec_yield_pct、
+        eps_growth_pct、expense_pct、roe_pct、source）；不存在时返回 None。
+    """
+    frame = conn.execute(
+        "SELECT ticker, as_of, pe, pb, dividend_yield_pct, sec_yield_pct, "
+        "eps_growth_pct, expense_pct, roe_pct, source, fetched_at "
+        "FROM etf_valuation WHERE index_id = ?",
+        [str(index_id)],
+    ).df()
+    if frame.empty:
+        return None
+    row = frame.iloc[0]
+
+    def _value(key: str) -> Any:
+        value = row.get(key)
+        if pd.isna(value):
+            return None
+        return value
+
+    as_of = _value("as_of")
+    return {
+        "ticker": _value("ticker"),
+        "as_of": pd.Timestamp(as_of).date() if as_of is not None else None,
+        "pe": _value("pe"),
+        "pb": _value("pb"),
+        "dividend_yield_pct": _value("dividend_yield_pct"),
+        "sec_yield_pct": _value("sec_yield_pct"),
+        "eps_growth_pct": _value("eps_growth_pct"),
+        "expense_pct": _value("expense_pct"),
+        "roe_pct": _value("roe_pct"),
+        "source": _value("source"),
+        "fetched_at": _value("fetched_at"),
+    }

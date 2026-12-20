@@ -232,6 +232,124 @@ def _finalize_bond_analysis(
     )
 
 
+def _finalize_etf_analysis(
+    index_cfg: IndexConfig,
+    frame: pd.DataFrame,
+    settings: Settings,
+    warnings: list[str],
+    snapshot: Mapping[str, Any] | None,
+) -> IndexAnalysis:
+    """完成美股 ETF 分析：价格/风险来自日线，估值来自发行商快照。
+
+    发行商页面只提供当前 PE/PB/股息率快照（没有历史 PE/PB 序列），因此：
+    - 估值：展示 PE、PB、股息率、SEC 收益率等快照，不计算历史分位、
+      格雷厄姆合理 PE、综合温度，结论为“数据不足”；
+    - 风险指标与市场温度/恐慌度用 Nasdaq 日线（close/volume）计算，
+      口径与指数一致。
+
+    Args:
+        index_cfg: 指数配置（asset_class=etf）。
+        frame: 已按日期索引的日频表（close、volume）。
+        settings: 全局配置。
+        warnings: 数据质量提示（会过滤与 PE 历史无关的提示）。
+        snapshot: 发行商估值快照（adapters.etf.fetch_etf_snapshot 的输出）。
+
+    Returns:
+        IndexAnalysis。
+    """
+    warnings = [w for w in warnings if "PE-TTM" not in w and "盈利" not in w]
+    snap = dict(snapshot or {})
+    if not snap:
+        warnings.append("未获取到 ETF 估值快照（先运行 fetch）；PE/PB/股息率为空")
+    warnings.append(
+        "ETF 仅有发行商当前估值快照，无历史 PE/PB 序列：不计算历史分位、"
+        "格雷厄姆合理 PE 与综合温度"
+    )
+
+    returns = to_returns(frame["close"])
+    risk_days = int(252 * settings.risk.window_years)
+    risk_returns = returns.tail(risk_days)
+    risk_drawdown = rolling_drawdown(frame["close"], risk_days)
+    latest_row = frame.iloc[-1]
+    recovery = drawdown_recovery(frame["close"], lookback_days=risk_days)
+    one_year_return = (
+        float(frame["close"].iloc[-1] / frame["close"].iloc[-252] - 1.0) * 100.0
+        if len(frame) > 252 and frame["close"].iloc[-252] > 0
+        else None
+    )
+
+    min_obs = settings.sentiment.min_observations
+    if "volume" in frame.columns and frame["volume"].notna().sum() >= min_obs:
+        activity = frame["volume"]
+        sentiment_basis = "成交量"
+    else:
+        activity = pd.Series(np.nan, index=frame.index)
+        sentiment_basis = None
+    heat_score, heat_parts = market_heat(
+        activity,
+        window_days=settings.sentiment.window_days,
+        baseline_years=settings.sentiment.baseline_years,
+        min_observations=min_obs,
+    )
+    panic_score, panic_parts = sell_pressure(
+        activity,
+        returns,
+        window_days=settings.sentiment.window_days,
+    )
+
+    history = frame.copy()
+    history["drawdown"] = risk_drawdown
+    history["rolling_volatility"] = rolling_volatility(
+        returns, window=risk_days
+    ).reindex(history.index)
+    history = history.reset_index()
+
+    latest: dict[str, Any] = {
+        "date": pd.Timestamp(latest_row.name),
+        "close": _finite(latest_row.get("close")),
+        "pe_ttm": _finite(snap.get("pe")),
+        "pb": _finite(snap.get("pb")),
+        "dy_pct": _finite(snap.get("dividend_yield_pct")),
+        "sec_yield_pct": _finite(snap.get("sec_yield_pct")),
+        "eps_growth_pct": _finite(snap.get("eps_growth_pct")),
+        "expense_pct": _finite(snap.get("expense_pct")),
+        "roe_pct": _finite(snap.get("roe_pct")),
+        "snapshot_as_of": snap.get("as_of"),
+        "snapshot_source": snap.get("source"),
+        "market_heat": _finite(heat_score),
+        "market_heat_components": {
+            key: _finite(value) for key, value in heat_parts.items()
+        },
+        "panic_score": _finite(panic_score),
+        "panic_components": {
+            key: _finite(value) for key, value in panic_parts.items()
+        },
+        "sentiment_basis": sentiment_basis,
+        "risk_window_years": settings.risk.window_years,
+        "vol_window_pct": _finite(annualized_volatility(risk_returns)),
+        "max_drawdown_window_pct": _finite(
+            max_drawdown_window(frame["close"], risk_days) * 100.0
+        ),
+        "current_drawdown_pct": _finite(risk_drawdown.iloc[-1] * 100.0),
+        "drawdown_recovery": recovery,
+        "return_1y_pct": _finite(one_year_return),
+        "temperature": None,
+    }
+    conclusion = band_for_value(None, settings.report.graham_conclusion_bands)
+    latest["conclusion"] = conclusion
+    latest["conclusion_basis"] = "etf_snapshot"
+    return IndexAnalysis(
+        index=index_cfg,
+        history=history,
+        latest=latest,
+        components={},
+        temperature=float("nan"),
+        temperature_coverage=0.0,
+        conclusion=conclusion,
+        warnings=warnings,
+    )
+
+
 def _preferred_percentile(values: Mapping[str, Any]) -> float | None:
     """从多窗口分位中优先选取 10 年，其次全历史，再次 5 年。
 
@@ -328,6 +446,7 @@ def analyze_index(
     holdings: pd.DataFrame | None = None,
     industry_metrics: pd.DataFrame | None = None,
     industry_growth: pd.DataFrame | None = None,
+    etf_snapshot: Mapping[str, Any] | None = None,
 ) -> IndexAnalysis:
     """计算单个指数的完整分析结果。
 
@@ -345,6 +464,8 @@ def analyze_index(
             growth_pct），用于行业等效合理 PE；可为 None。
         industry_growth: 中证一级行业指数历史盈利增速
             （industry_code/growth_pct），用于新兴市场行业增速；可为 None。
+        etf_snapshot: 美股 ETF 发行商估值快照（adapters.etf.fetch_etf_snapshot），
+            仅 asset_class=etf 时使用；可为 None。
 
     Returns:
         IndexAnalysis。
@@ -417,6 +538,10 @@ def analyze_index(
     # 债券指数：无 PE/PB/盈利，走收益率分位口径
     if index_cfg.asset_class == "bond":
         return _finalize_bond_analysis(index_cfg, frame, settings, warnings)
+    if index_cfg.asset_class == "etf":
+        return _finalize_etf_analysis(
+            index_cfg, frame, settings, warnings, etf_snapshot
+        )
 
     # 历史股息率：全收益指数 / 价格指数的 12 个月收益差
     lookback = int(settings.valuation.dividend_yield_lookback_days)

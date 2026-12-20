@@ -60,7 +60,7 @@ METHOD_LABELS = {
 }
 
 # 详情页图表顺序；与 build_report 中的 div_id 一一对应，联动缩放依赖这些 id。
-CHART_IDS = ["chart-pe", "chart-erp", "chart-dy", "chart-graham", "chart-risk"]
+CHART_IDS = ["chart-perf", "chart-pe", "chart-erp", "chart-dy", "chart-graham", "chart-risk"]
 
 # 汇总表按类型排序；同类型内保持配置文件/输入顺序（Python sorted 是稳定排序）。
 CATEGORY_ORDER = {"大盘": 0, "红利": 1, "行业": 2, "科技": 3, "债": 4}
@@ -164,9 +164,12 @@ a { color: #175cd3; }
 
 _SYNC_JS = """
 (function () {
-  const ids = ['chart-pe', 'chart-erp', 'chart-dy', 'chart-graham', 'chart-risk'];
   const toggle = document.getElementById('sync-x');
   let syncing = false;
+
+  function charts() {
+    return Array.from(document.querySelectorAll('.js-plotly-plot'));
+  }
 
   function extractRange(event) {
     if (!event) return null;
@@ -178,14 +181,12 @@ _SYNC_JS = """
     return null;
   }
 
-  function applyRange(sourceId, range) {
+  function applyRange(sourceEl, range) {
     if (!toggle || !toggle.checked || syncing) return;
     syncing = true;
     try {
-      ids.forEach(function (id) {
-        if (id === sourceId) return;
-        const el = document.getElementById(id);
-        if (!el || !el.data) return;
+      charts().forEach(function (el) {
+        if (el === sourceEl || !el.data) return;
         if (range === 'autorange') {
           Plotly.relayout(el, {'xaxis.autorange': true});
         } else {
@@ -199,21 +200,74 @@ _SYNC_JS = """
   }
 
   window.addEventListener('load', function () {
-    ids.forEach(function (id) {
-      const el = document.getElementById(id);
+    charts().forEach(function (el) {
       if (!el || typeof el.on !== 'function') return;
       el.on('plotly_relayout', function (event) {
         const range = extractRange(event);
-        if (range) applyRange(id, range);
+        if (range) applyRange(el, range);
       });
     });
   });
 })();
 """
 
+_PERF_JS = """
+(function () {
+  const el = document.getElementById('chart-perf');
+  if (!el || !el.data || !el.data.length) return;
+  const trace = el.data[0];
+  const closes = (trace.customdata || []).map(Number);
+  const xs = (trace.x || []).map(function (v) { return String(v).slice(0, 10); });
+  if (!closes.length || closes.length !== xs.length) return;
+
+  function rebase(rangeStart, rangeEnd) {
+    if (!rangeStart) return;
+    const start = String(rangeStart).slice(0, 10);
+    let idx = xs.findIndex(function (d) { return d >= start; });
+    if (idx < 0) idx = xs.length - 1;
+    let endIdx = xs.length - 1;
+    if (rangeEnd) {
+      const end = String(rangeEnd).slice(0, 10);
+      for (let i = xs.length - 1; i >= 0; i--) {
+        if (xs[i] <= end) { endIdx = i; break; }
+      }
+    }
+    if (endIdx < idx) endIdx = xs.length - 1;
+    const base = closes[idx];
+    if (!base || !isFinite(base)) return;
+    const ys = closes.map(function (c) { return (c / base - 1) * 100; });
+    Plotly.restyle(el, {'y': [ys]});
+    const visible = ys.slice(idx, endIdx + 1);
+    const ymin = Math.min.apply(null, visible);
+    const ymax = Math.max.apply(null, visible);
+    const pad = Math.max((ymax - ymin) * 0.08, 0.5);
+    const latest = ys[ys.length - 1];
+    const sign = latest >= 0 ? '+' : '';
+    Plotly.relayout(el, {
+      'title.text': '业绩走势（起点 ' + xs[idx] + ' = 0%，最新 ' + sign + latest.toFixed(2) + '%）',
+      'yaxis.range': [ymin - pad, ymax + pad]
+    });
+  }
+
+  function rangeFromEvent(event) {
+    if (!event) return null;
+    if (event['xaxis.autorange']) return [xs[0], xs[xs.length - 1]];
+    if (Array.isArray(event['xaxis.range'])) return event['xaxis.range'];
+    if (event['xaxis.range[0]'] !== undefined) {
+      return [event['xaxis.range[0]'], event['xaxis.range[1]']];
+    }
+    return null;
+  }
+
+  el.on('plotly_relayout', function (event) {
+    const range = rangeFromEvent(event);
+    if (range) rebase(range[0], range[1]);
+  });
+})();
+"""
+
 _RANGE_JS = """
 (function () {
-  const ids = ['chart-pe', 'chart-erp', 'chart-dy', 'chart-graham', 'chart-risk'];
   const startEl = document.getElementById('range-start');
   const endEl = document.getElementById('range-end');
   const bar = document.getElementById('range-bar');
@@ -223,13 +277,16 @@ _RANGE_JS = """
   const defaultStart = bar.dataset.defaultStart;
   const defaultEnd = bar.dataset.defaultEnd;
 
+  function charts() {
+    return Array.from(document.querySelectorAll('.js-plotly-plot'));
+  }
+
   function applyRange(start, end) {
     if (!start || !end) return;
     if (start > end) { const tmp = start; start = end; end = tmp; }
     startEl.value = start;
     endEl.value = end;
-    ids.forEach(function (id) {
-      const el = document.getElementById(id);
+    charts().forEach(function (el) {
       if (el && typeof Plotly !== 'undefined') {
         Plotly.relayout(el, {'xaxis.range': [start, end]});
       }
@@ -475,6 +532,18 @@ def _summary_row(
   <td class="temperature">{_fmt(None, 0)}</td>
   <td>{_fmt(None, 0)}</td>
 </tr>"""
+    if analysis.index.asset_class == "etf":
+        conclusion = latest.get("conclusion") or "数据不足"
+        return f"""
+<tr class="tone-{_tone(conclusion)}" onclick="location.href='detail_{html.escape(analysis.index.id)}.html'">
+  <td class="name" data-sort="{html.escape(analysis.index.name)}" title="{html.escape(analysis.index.name)}">{html.escape(analysis.index.name)}</td>
+  <td class="conclusion">{html.escape(conclusion)}</td>
+  <td {_sort_attr(latest.get('dy_pct'))}>{_fmt(latest.get('dy_pct'), 2, '%')}</td>
+  <td {_sort_attr(latest.get('pe_ttm'))}>{_fmt(latest.get('pe_ttm'), 2)}</td>
+  <td {_sort_attr(latest.get('pb'))}>{_fmt(latest.get('pb'), 2)}</td>
+  <td class="temperature" {_sort_attr(latest.get('market_heat'))}>{_fmt(latest.get('market_heat'), 0)}</td>
+  <td {_sort_attr(latest.get('panic_score'))}>{_fmt(latest.get('panic_score'), 0)}</td>
+</tr>"""
     conclusion = conclusion_for(method, latest, settings)
     tone = _tone(conclusion)
     return f"""
@@ -517,7 +586,8 @@ def _summary_html(
         '<i style="background:var(--neutral)"></i>合理 '
         '<i style="background:var(--warn)"></i>偏高 '
         '<i style="background:var(--bad)"></i>高估。'
-        "结论文字颜色按所选用方法；估值温度数字颜色按温度分档。点击表头排序，点击行进入详情。</div>"
+        "结论文字颜色按所选用方法；估值温度数字颜色按温度分档。点击表头排序，点击行进入详情。"
+        " ETF 行（SPYD/SDY/NOBL/SCHD/DVY）：股息/收益率为当前股息率，PE/收益率分位与 PB分位列显示发行商当前 PE/PB 快照（无历史序列，故无分位），结论为数据不足。</div>"
     )
     bond_values = [
         float(a.latest["bond_yield_pct"])
@@ -976,6 +1046,69 @@ def _empty_figure(title: str) -> go.Figure:
     return fig
 
 
+def _build_perf_figure(history: pd.DataFrame, settings: Settings) -> go.Figure:
+    """生成业绩走势图：以当前区间起点为 0% 的累计收益率。
+
+    初始基准取默认时间窗口起点（与其它图表的默认 X 轴范围一致）；
+    页面脚本会在用户改变 X 轴范围（时间范围按钮、日期输入、拖动缩放）时
+    用 trace.customdata 中的收盘价重新计算基准。
+
+    Args:
+        history: 历史表，需含 date、close。
+        settings: 全局配置。
+
+    Returns:
+        Plotly Figure。
+    """
+    fig = go.Figure()
+    if history is None or history.empty or "close" not in history.columns:
+        return fig
+    perf = history[["date", "close"]].copy()
+    perf["date"] = pd.to_datetime(perf["date"], errors="coerce")
+    perf["close"] = pd.to_numeric(perf["close"], errors="coerce")
+    perf = perf.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+    if perf.empty:
+        return fig
+    end = perf["date"].max()
+    start = end - pd.DateOffset(years=settings.report.default_window_years)
+    after = perf[perf["date"] >= start]
+    base_idx = int(after.index[0]) if not after.empty else 0
+    base_close = float(perf.loc[base_idx, "close"])
+    if base_close <= 0:
+        return fig
+    y = (perf["close"] / base_close - 1.0) * 100.0
+    fig.add_trace(
+        go.Scatter(
+            x=perf["date"],
+            y=y,
+            name="区间累计收益率",
+            mode="lines",
+            line=dict(color="#175cd3", width=2.2),
+            customdata=perf["close"].round(4).tolist(),
+        )
+    )
+    fig.add_hline(y=0, line_dash="dot", line_color="#c0c5cc")
+    base_date = perf.loc[base_idx, "date"].strftime("%Y-%m-%d")
+    latest_y = float(y.iloc[-1])
+    layout = _chart_layout(
+        f"业绩走势（起点 {base_date} = 0%，最新 {latest_y:+.2f}%）",
+        settings,
+        history,
+    )
+    visible = y[perf["date"] >= start]
+    if visible.empty:
+        visible = y
+    y_min, y_max = float(visible.min()), float(visible.max())
+    pad = max((y_max - y_min) * 0.08, 0.5)
+    layout["yaxis"] = {
+        "ticksuffix": "%",
+        "title": {"text": "累计收益率"},
+        "range": [y_min - pad, y_max + pad],
+    }
+    fig.update_layout(**layout)
+    return fig
+
+
 def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
     """生成详情页的 Plotly 图表 HTML。
 
@@ -989,6 +1122,7 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
     history = analysis.history
     if history.empty or history["pe_ttm"].notna().sum() == 0:
         figs = [
+            _empty_figure("业绩走势（区间起点为 0% 的累计收益率）"),
             _empty_figure("PE-TTM 与历史分位带"),
             _empty_figure("股债性价比（ERP）"),
             _empty_figure("股息率（TTM，20日指数平滑）与历史分位带"),
@@ -1007,6 +1141,9 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
         ]
 
     x = history["date"]
+
+    # 0) 业绩走势（区间起点为 0% 的累计收益率）
+    fig_perf = _build_perf_figure(history, settings)
 
     # 1) PE 与 20/50/80 分位带
     fig_pe = make_subplots(specs=[[{"secondary_y": True}]])
@@ -1136,7 +1273,7 @@ def _build_charts(analysis: IndexAnalysis, settings: Settings) -> list[str]:
     fig_risk.update_yaxes(title_text=f"回撤（相对近{settings.risk.window_years}年高点，≤0）", tickformat=".0%", secondary_y=False)
     fig_risk.update_yaxes(title_text="年化波动率", ticksuffix="%", secondary_y=True)
 
-    figs = [fig_pe, fig_erp, fig_dy, fig_graham, fig_risk]
+    figs = [fig_perf, fig_pe, fig_erp, fig_dy, fig_graham, fig_risk]
     return [
         pio.to_html(
             fig,
@@ -1445,6 +1582,7 @@ def _bond_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
     price_fig = go.Figure()
     _add_line(price_fig, x, history.get("close"), "指数点位", index.color or "#5E35B1")
     price_fig.update_layout(**_chart_layout(f"{index.name} 点位", settings, history))
+    perf_fig = _build_perf_figure(history, settings)
 
     yield_fig = go.Figure()
     _add_line(yield_fig, x, history.get("bond_yield_pct"), "10Y 国债收益率(%)", "#5E35B1")
@@ -1479,8 +1617,13 @@ def _bond_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
         if default_start < date_min:
             default_start = date_min
     chart_html = "".join(
-        f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False})}</div>'
-        for fig in (price_fig, yield_fig, dd_fig)
+        f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False}, div_id=div_id)}</div>'
+        for fig, div_id in (
+            (perf_fig, "chart-perf"),
+            (price_fig, "chart-bond-price"),
+            (yield_fig, "chart-bond-yield"),
+            (dd_fig, "chart-bond-dd"),
+        )
     )
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -1532,6 +1675,185 @@ def _bond_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
   <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：中证指数、东方财富。生成：indexval。</footer>
 </div>
 <script>{_SYNC_JS}</script>
+<script>{_PERF_JS}</script>
+<script>{_RANGE_JS}</script>
+</body>
+</html>"""
+
+
+def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
+    """生成美股 ETF 详情页（估值来自发行商快照，价格/风险来自 Nasdaq 日线）。
+
+    Args:
+        analysis: ETF 分析结果。
+        settings: 全局配置。
+
+    Returns:
+        完整 HTML 字符串。
+    """
+    index = analysis.index
+    latest = analysis.latest
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    risk_years = settings.risk.window_years
+    as_of = latest.get("snapshot_as_of")
+    source_labels = {
+        "ssga": "SSGA（SPDR）官网",
+        "schwab": "Schwab 官网",
+        "ishares": "iShares 官网",
+        "robinhood": "Robinhood 基金页（ProShares 官网被拦截）",
+    }
+    source = source_labels.get(
+        str(latest.get("snapshot_source") or ""),
+        str(latest.get("snapshot_source") or "—"),
+    )
+    cards = [
+        ("最新价", _fmt(latest.get("close"), 2), "Nasdaq 日线收盘"),
+        ("PE（快照）", _fmt(latest.get("pe_ttm"), 2), source),
+        ("PB（快照）", _fmt(latest.get("pb"), 2), f"快照日期 {as_of or '—'}"),
+        ("股息率", _fmt(latest.get("dy_pct"), 2, "%"), "发行商 TTM/分布收益率"),
+        ("30日SEC收益率", _fmt(latest.get("sec_yield_pct"), 2, "%"), "发行商口径"),
+        (
+            f"近{risk_years}年波动",
+            _fmt(latest.get("vol_window_pct"), 1, "%"),
+            "年化，风险参考",
+        ),
+        (
+            f"近{risk_years}年最大回撤",
+            _fmt(latest.get("max_drawdown_window_pct"), 1, "%"),
+            f"相对近{risk_years}年滚动高点",
+        ),
+        (
+            "回撤修复",
+            _fmt_recovery(latest.get("drawdown_recovery")),
+            f"近{risk_years}年最大回撤",
+        ),
+    ]
+    cards_html = "".join(
+        f'<div class="card"><div class="label">{html.escape(label)}</div>'
+        f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
+        for label, value, sub in cards
+    )
+    warnings_html = ""
+    if analysis.warnings:
+        warnings_html = (
+            '<div class="alert"><b>数据提示</b><ul>'
+            + "".join(f"<li>{html.escape(w)}</li>" for w in analysis.warnings)
+            + "</ul></div>"
+        )
+    history = analysis.history
+    x = (
+        pd.to_datetime(history["date"])
+        if not history.empty
+        else pd.Series(dtype="datetime64[ns]")
+    )
+
+    perf_fig = _build_perf_figure(history, settings)
+    price_fig = go.Figure()
+    _add_line(price_fig, x, history.get("close"), "收盘价", index.color or "#2E7D32")
+    price_fig.update_layout(**_chart_layout(f"{index.name} 价格走势", settings, history))
+    dd_fig = go.Figure()
+    _add_line(dd_fig, x, history.get("drawdown"), "回撤", "#C62828")
+    dd_fig.update_layout(
+        **_chart_layout(f"回撤（近{risk_years}年滚动高点口径）", settings, history)
+    )
+
+    plotly_js = (
+        f"<script>{get_plotlyjs()}</script>"
+        if settings.report.include_plotly_inline
+        else '<script src="https://cdn.plot.ly/plotly-3.0.1.min.js"></script>'
+    )
+    date_min = date_max = default_start = default_end = ""
+    if not history.empty:
+        history_dates = pd.to_datetime(history["date"], errors="coerce").dropna()
+        date_min = history_dates.min().strftime("%Y-%m-%d")
+        date_max = history_dates.max().strftime("%Y-%m-%d")
+        default_end = date_max
+        default_start = (
+            history_dates.max()
+            - pd.DateOffset(years=settings.report.default_window_years)
+        ).strftime("%Y-%m-%d")
+        if default_start < date_min:
+            default_start = date_min
+    chart_html = "".join(
+        f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False}, div_id=div_id)}</div>'
+        for fig, div_id in (
+            (perf_fig, "chart-perf"),
+            (price_fig, "chart-etf-price"),
+            (dd_fig, "chart-etf-dd"),
+        )
+    )
+    snapshot_rows = [
+        ("PE", _fmt(latest.get("pe_ttm"), 2)),
+        ("PB", _fmt(latest.get("pb"), 2)),
+        ("股息率", _fmt(latest.get("dy_pct"), 2, "%")),
+        ("30日 SEC 收益率", _fmt(latest.get("sec_yield_pct"), 2, "%")),
+        ("EPS 增速（3-5 年预期）", _fmt(latest.get("eps_growth_pct"), 2, "%")),
+        ("ROE", _fmt(latest.get("roe_pct"), 2, "%")),
+        ("费用率", _fmt(latest.get("expense_pct"), 2, "%")),
+        ("快照日期", str(as_of) if as_of else "—"),
+        ("数据来源", source),
+    ]
+    snapshot_html = "".join(
+        f"<tr><td>{html.escape(label)}</td><td>{html.escape(str(value))}</td></tr>"
+        for label, value in snapshot_rows
+    )
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(index.name)} · {html.escape(settings.report.title)}</title>
+<style>{_CSS}</style>
+{plotly_js}
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="index.html">← 返回汇总</a>
+  <header class="page">
+    <h1>{html.escape(index.name)}
+      <span class="tag">ETF</span>
+      <span class="tag">{html.escape(index.market)}</span></h1>
+    <div class="meta">
+      <span>数据日期：{_date_text(latest.get('date'))}</span>
+      <span>生成时间：{generated}</span>
+      <span>估值快照：{html.escape(str(as_of) if as_of else '—')}</span>
+      <span>结论：{html.escape(latest.get('conclusion') or '数据不足')}</span>
+    </div>
+  </header>
+  {warnings_html}
+  <div class="cards">{cards_html}</div>
+  <div class="toolbar range-toolbar" id="range-bar"
+       data-min="{date_min}" data-max="{date_max}"
+       data-default-start="{default_start}" data-default-end="{default_end}">
+    <label for="range-start">时间范围</label>
+    <input type="date" id="range-start" value="{default_start}" min="{date_min}" max="{date_max}">
+    <span>至</span>
+    <input type="date" id="range-end" value="{default_end}" min="{date_min}" max="{date_max}">
+    <button type="button" id="range-apply">应用</button>
+    <button type="button" id="range-reset">重置</button>
+    <span class="preset">快捷：</span>
+    <button type="button" data-range="1">1年</button>
+    <button type="button" data-range="3">3年</button>
+    <button type="button" data-range="5">5年</button>
+    <button type="button" data-range="10">10年</button>
+    <button type="button" data-range="all">全部</button>
+  </div>
+  {chart_html}
+  <h2>估值快照</h2>
+  <div class="panel panel-body">
+    <p class="note">发行商页面只提供<b>当前</b>估值快照，没有历史 PE/PB 序列，因此不计算历史分位、格雷厄姆合理 PE 与综合温度，结论显示“数据不足”。下表为发行商公布的当前值；不同发行商口径可能略有差异（PE 为加权调和平均、股息率优先 TTM/分布收益率）。</p>
+    <div class="holdings-wrap">
+      <table class="holdings">
+        <thead><tr><th>指标</th><th>值</th></tr></thead>
+        <tbody>{snapshot_html}</tbody>
+      </table>
+    </div>
+  </div>
+  <p class="note">{html.escape(index.notes)}</p>
+  <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：Nasdaq 日线、ETF 发行商官网。生成：indexval。</footer>
+</div>
+<script>{_SYNC_JS}</script>
+<script>{_PERF_JS}</script>
 <script>{_RANGE_JS}</script>
 </body>
 </html>"""
@@ -1556,6 +1878,8 @@ def _detail_html(
     """
     if analysis.index.asset_class == "bond":
         return _bond_detail_html(analysis, settings)
+    if analysis.index.asset_class == "etf":
+        return _etf_detail_html(analysis, settings)
     index = analysis.index
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     charts = _build_charts(analysis, settings)
@@ -1646,6 +1970,7 @@ def _detail_html(
   <footer>本页仅为个人研究工具输出，不构成投资建议。数据来源：中证指数、东方财富。生成：indexval。</footer>
 </div>
 <script>{_SYNC_JS}</script>
+<script>{_PERF_JS}</script>
 <script>{_RANGE_JS}</script>
 </body>
 </html>"""

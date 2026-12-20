@@ -24,7 +24,7 @@ from typing import Any, Iterable, Mapping
 import yaml
 
 ALLOWED_METHODS = {"graham", "pe_percentile", "erp", "composite"}
-ALLOWED_PROVIDERS = {"csindex", "danjuan", "shiller", "qqq", "hsi", "cni", "nasdaq"}
+ALLOWED_PROVIDERS = {"csindex", "danjuan", "shiller", "qqq", "hsi", "cni", "nasdaq", "etf"}
 ALLOWED_PRICE_PROVIDERS = {"cni", "nasdaq", "hsi", "eastmoney"}
 ALLOWED_FREQUENCIES = {"monthly", "weekly"}
 ALLOWED_ERP_MODES = {"difference", "ratio"}
@@ -644,6 +644,11 @@ def load_indices(path: str | Path | None = None, project_root: str | Path | None
             etf=str(funds_raw["etf"]) if funds_raw.get("etf") else None,
             otf=str(funds_raw["otf"]) if funds_raw.get("otf") else None,
         )
+        asset_class = str(item.get("asset_class", "equity"))
+        if asset_class not in {"equity", "bond", "etf"}:
+            raise ConfigError(
+                f"asset_class 只能是 equity/bond/etf（{idx_id}）: {asset_class!r}"
+            )
         result.append(
             IndexConfig(
                 id=idx_id,
@@ -677,7 +682,7 @@ def load_indices(path: str | Path | None = None, project_root: str | Path | None
                 volume_asset_class=str(item.get("volume_asset_class", "index")),
                 category=str(item.get("category", "其他")),
                 sort_order=int(item.get("sort_order", 1000)),
-                asset_class=str(item.get("asset_class", "equity")),
+                asset_class=asset_class,
             )
         )
     return result

@@ -31,7 +31,7 @@ def test_settings_defaults() -> None:
 
 def test_indices_registry() -> None:
     indices = load_indices()
-    assert len(indices) == 18
+    assert len(indices) == 23
     by_id = {item.id: item for item in indices}
     assert by_id["csi300"].index_code == "000300"
     assert by_id["csi300"].total_return_code == "H00300"
@@ -81,6 +81,11 @@ def test_indices_registry() -> None:
         "csi_cons_dlv",
         "spx_cn_div",
         "cgb_7_10y",
+        "spyd",
+        "sdy",
+        "nobl",
+        "schd",
+        "dvy",
     ]
 
 
@@ -102,6 +107,12 @@ def test_select_indices() -> None:
     assert by_id["spx_cn_div"].price_provider == "eastmoney"
     assert by_id["cgb_7_10y"].asset_class == "bond"
     assert by_id["csi300"].asset_class == "equity"
+    for etf_id in ("spyd", "sdy", "nobl", "schd", "dvy"):
+        assert by_id[etf_id].provider == "etf"
+        assert by_id[etf_id].asset_class == "etf"
+        assert by_id[etf_id].price_provider == "nasdaq"
+        assert by_id[etf_id].price_asset_class == "etf"
+        assert by_id[etf_id].category == "红利"
 
 
 def test_industry_damodaran_settings() -> None:

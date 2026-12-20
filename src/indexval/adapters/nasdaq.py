@@ -26,6 +26,11 @@ import pandas as pd
 
 from indexval.adapters.base import DataSourceError, HttpClient
 
+try:  # curl_cffi 模拟 Chrome TLS 指纹；普通 requests 访问 Nasdaq 容易读超时
+    from curl_cffi import requests as curl_requests
+except ImportError:  # pragma: no cover - 依赖缺失时退回 HttpClient
+    curl_requests = None
+
 NASDAQ_HISTORY_URL = "https://api.nasdaq.com/api/quote/{symbol}/historical"
 HISTORY_COLUMNS = ["date", "close", "volume"]
 
@@ -191,6 +196,62 @@ def fetch_nasdaq_history(
             "Referer": "https://www.nasdaq.com/",
         },
     )
+    frame = parse_nasdaq_history(payload)
+    if not frame.empty and end_date is not None:
+        frame = frame[frame["date"] <= pd.Timestamp(end_date)]
+    return frame.reset_index(drop=True), payload
+
+
+def fetch_nasdaq_history_curl(
+    symbol: str,
+    start_date: str | date,
+    end_date: str | date,
+    asset_class: str = "etf",
+    limit: int = 6000,
+    timeout: float = 30.0,
+) -> tuple[pd.DataFrame, Mapping[str, Any]]:
+    """用 curl_cffi 抓取 Nasdaq 历史行情（requests 读超时时的替代通道）。
+
+    Args:
+        symbol: 代码，如 SPYD、SCHD。
+        start_date: 开始日期。
+        end_date: 结束日期。
+        asset_class: index 或 etf。
+        limit: 最大返回行数。
+        timeout: 超时秒数。
+
+    Returns:
+        (DataFrame, 原始 JSON)：DataFrame 列 date/close/volume。
+
+    Raises:
+        DataSourceError: curl_cffi 不可用或请求/解析失败。
+    """
+    if curl_requests is None:
+        raise DataSourceError("curl_cffi 不可用，无法抓取 Nasdaq 行情")
+    params = {
+        "assetclass": str(asset_class),
+        "fromdate": _format_date(start_date),
+        "limit": int(limit),
+    }
+    url = NASDAQ_HISTORY_URL.format(symbol=str(symbol).upper())
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nasdaq.com/",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+    }
+    try:
+        response = curl_requests.get(
+            url, params=params, impersonate="chrome", timeout=timeout, headers=headers
+        )
+        if response.status_code != 200:
+            raise DataSourceError(
+                f"Nasdaq 历史行情 HTTP {response.status_code}: {symbol}"
+            )
+        payload = response.json()
+    except DataSourceError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - curl_cffi 异常类型随版本变化
+        raise DataSourceError(f"Nasdaq 历史行情抓取失败 {symbol}: {exc}") from exc
     frame = parse_nasdaq_history(payload)
     if not frame.empty and end_date is not None:
         frame = frame[frame["date"] <= pd.Timestamp(end_date)]
