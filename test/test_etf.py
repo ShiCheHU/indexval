@@ -162,3 +162,49 @@ def test_etf_valuation_db_roundtrip(tmp_path) -> None:
     assert db.load_etf_valuation(conn, "schd")["pe"] == pytest.approx(19.0)
     assert db.load_etf_valuation(conn, "missing") is None
     conn.close()
+
+
+WISESHEETS_HTML = (
+    '<script>{"dividendData":{"symbol":"SCHD","historical":['
+    '{"date":"2026-12-09","label":"December 09, 26","adjDividend":0.2798,"dividend":0.2798},'
+    '{"date":"2024-09-25","label":"September 25, 24","adjDividend":0.2515,"dividend":0.7545},'
+    '{"date":"2017-03-20","label":"March 20, 17","adjDividend":0.10867,"dividend":0.326}'
+    ']},"other":1}</script>'
+)
+
+
+def test_parse_wisesheets_dividends() -> None:
+    from indexval.adapters.etf import parse_wisesheets_dividends
+    frame = parse_wisesheets_dividends(WISESHEETS_HTML)
+    assert len(frame) == 3
+    assert frame["date"].iloc[0].strftime("%Y-%m-%d") == "2017-03-20"
+    assert frame["dividend"].tolist() == pytest.approx([0.10867, 0.2515, 0.2798])
+    assert frame["raw_dividend"].tolist() == pytest.approx([0.326, 0.7545, 0.2798])
+
+
+def test_parse_wisesheets_dividends_invalid() -> None:
+    from indexval.adapters.etf import parse_wisesheets_dividends
+    with pytest.raises(DataSourceError):
+        parse_wisesheets_dividends("<html>nothing</html>")
+
+
+def test_etf_dividends_db_roundtrip(tmp_path) -> None:
+    conn = db.connect(tmp_path / "test_etf_div.duckdb")
+    db.init_schema(conn)
+    frame = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2026-06-24", "2026-09-23"]),
+            "dividend": [0.2525, 0.2665],
+        }
+    )
+    assert db.upsert_etf_dividends(conn, "schd", frame) == 2
+    loaded = db.load_etf_dividends(conn, "schd")
+    assert len(loaded) == 2
+    assert loaded["amount"].tolist() == pytest.approx([0.2525, 0.2665])
+    # 重复写入覆盖
+    db.upsert_etf_dividends(conn, "schd", frame.tail(1).assign(dividend=[0.27]))
+    loaded = db.load_etf_dividends(conn, "schd")
+    assert len(loaded) == 2
+    assert loaded["amount"].iloc[-1] == pytest.approx(0.27)
+    assert db.load_etf_dividends(conn, "spyd").empty
+    conn.close()

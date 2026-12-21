@@ -184,6 +184,15 @@ CREATE TABLE IF NOT EXISTS etf_valuation (
     source VARCHAR,
     fetched_at TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS etf_dividends (
+    index_id VARCHAR NOT NULL,
+    ex_date DATE NOT NULL,
+    amount DOUBLE,
+    source VARCHAR,
+    fetched_at TIMESTAMP,
+    PRIMARY KEY (index_id, ex_date)
+);
 """
 
 
@@ -1195,3 +1204,74 @@ def load_etf_valuation(
         "source": _value("source"),
         "fetched_at": _value("fetched_at"),
     }
+
+
+def upsert_etf_dividends(
+    conn: duckdb.DuckDBPyConnection,
+    index_id: str,
+    frame: pd.DataFrame,
+    source: str = "wisesheets",
+    fetched_at: datetime | None = None,
+) -> int:
+    """写入/更新美股 ETF 的拆分调整后分红历史。
+
+    Args:
+        conn: DuckDB 连接。
+        index_id: 指数 id（如 schd）。
+        frame: 列：date（除息日）、dividend（拆分调整后金额）。
+        source: 数据源名称。
+        fetched_at: 抓取时间；默认当前时间。
+
+    Returns:
+        写入的行数。
+    """
+    if frame is None or frame.empty:
+        return 0
+    data = pd.DataFrame(
+        {
+            "index_id": str(index_id),
+            "ex_date": pd.to_datetime(frame["date"]).dt.date,
+            "amount": pd.to_numeric(frame["dividend"], errors="coerce"),
+            "source": source,
+            "fetched_at": fetched_at or datetime.now(),
+        }
+    ).dropna(subset=["ex_date", "amount"])
+    if data.empty:
+        return 0
+    data = data.drop_duplicates(subset=["ex_date"], keep="last")
+    _register(conn, "_etf_dividends_df", data)
+    conn.execute(
+        """
+        INSERT INTO etf_dividends AS t (index_id, ex_date, amount, source, fetched_at)
+        SELECT index_id, ex_date, amount, source, fetched_at
+        FROM _etf_dividends_df
+        ON CONFLICT (index_id, ex_date) DO UPDATE SET
+            amount = excluded.amount,
+            source = excluded.source,
+            fetched_at = excluded.fetched_at
+        """
+    )
+    return len(data)
+
+
+def load_etf_dividends(
+    conn: duckdb.DuckDBPyConnection,
+    index_id: str,
+) -> pd.DataFrame:
+    """读取美股 ETF 的分红历史。
+
+    Args:
+        conn: DuckDB 连接。
+        index_id: 指数 id。
+
+    Returns:
+        DataFrame，列：date、amount（按日期升序）；无数据时返回空表。
+    """
+    frame = conn.execute(
+        "SELECT ex_date AS date, amount FROM etf_dividends "
+        "WHERE index_id = ? ORDER BY ex_date",
+        [str(index_id)],
+    ).df()
+    if not frame.empty:
+        frame["date"] = pd.to_datetime(frame["date"])
+    return frame

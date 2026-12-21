@@ -394,3 +394,41 @@ def test_etf_analysis_without_snapshot(settings, indices) -> None:
     analysis = analyze_index(indices["spyd"], daily, rates, settings)
     assert analysis.latest["pe_ttm"] is None
     assert any("未获取到 ETF 估值快照" in w for w in analysis.warnings)
+
+
+def test_etf_analysis_dividend_yield_percentile(settings, indices) -> None:
+    """ETF 用自算 TTM 股息率历史做分位，并据此给出结论。"""
+    daily = _synthetic_daily("2016-12-19", "2026-11-30")
+    daily = daily.drop(columns=["pe_ttm", "turnover", "cons_number"])
+    # 让价格有波动，股息率分位才不会退化
+    daily["close"] = 50.0 + 10.0 * np.sin(np.linspace(0, 30, len(daily)))
+    rates = pd.DataFrame({"date": daily["date"], "cn_10y": 2.5, "us_10y": 4.0})
+    div_dates = [
+        pd.Timestamp("2016-12-21") + pd.DateOffset(months=3 * i) for i in range(40)
+    ]
+    dividends = pd.DataFrame({"date": div_dates, "amount": [0.5] * len(div_dates)})
+    snapshot = {
+        "ticker": "SCHD",
+        "pe": 18.21,
+        "pb": 3.91,
+        "dividend_yield_pct": 2.98,
+        "sec_yield_pct": 3.30,
+        "eps_growth_pct": None,
+        "expense_pct": 0.06,
+        "roe_pct": 33.74,
+        "as_of": pd.Timestamp("2026-11-30").date(),
+        "source": "schwab",
+    }
+    analysis = analyze_index(
+        indices["schd"], daily, rates, settings,
+        etf_snapshot=snapshot, etf_dividends=dividends,
+    )
+    latest = analysis.latest
+    assert latest["dy_computed_pct"] is not None
+    assert latest["dy_pctl_10y"] is not None
+    assert 0 <= latest["dy_pctl_10y"] <= 100
+    assert latest["conclusion_basis"] == "etf_dividend_yield_percentile"
+    assert latest["conclusion"] in {"低估", "显著低估", "偏低", "合理", "偏高", "高估"}
+    assert "dy_band_p50" in analysis.history.columns
+    assert analysis.history["dividend_yield_pct"].notna().any()
+    assert any("股息率历史分位" in w for w in analysis.warnings)

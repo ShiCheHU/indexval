@@ -587,7 +587,7 @@ def _summary_html(
         '<i style="background:var(--warn)"></i>偏高 '
         '<i style="background:var(--bad)"></i>高估。'
         "结论文字颜色按所选用方法；估值温度数字颜色按温度分档。点击表头排序，点击行进入详情。"
-        " ETF 行（SPYD/SDY/NOBL/SCHD/DVY）：股息/收益率为当前股息率，PE/收益率分位与 PB分位列显示发行商当前 PE/PB 快照（无历史序列，故无分位），结论为数据不足。</div>"
+        " ETF 行（SPYD/SDY/NOBL/SCHD/DVY）：股息/收益率为当前股息率，PE/收益率分位与 PB分位列显示发行商当前 PE/PB 快照（无历史序列，故无分位）；结论基于自算 TTM 股息率的历史分位（分位越高越便宜）。</div>"
     )
     bond_values = [
         float(a.latest["bond_yield_pct"])
@@ -1728,6 +1728,15 @@ def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
             f"近{risk_years}年最大回撤",
         ),
     ]
+    if latest.get("dy_pctl_10y") is not None:
+        cards.insert(
+            4,
+            (
+                "股息率分位(10Y)",
+                _fmt(latest.get("dy_pctl_10y"), 0, "%"),
+                "自算 TTM 股息率历史分位，越高越便宜",
+            ),
+        )
     cards_html = "".join(
         f'<div class="card"><div class="label">{html.escape(label)}</div>'
         f'<div class="value">{value}</div><div class="sub">{html.escape(sub)}</div></div>'
@@ -1748,6 +1757,36 @@ def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
     )
 
     perf_fig = _build_perf_figure(history, settings)
+    if "dividend_yield_pct" in history.columns and history["dividend_yield_pct"].notna().any():
+        dy_fig = go.Figure()
+        _add_band_fill(
+            dy_fig,
+            x,
+            history.get("dy_band_p20"),
+            history.get("dy_band_p80"),
+            "股息率 20–80 分位区间",
+        )
+        for column, name, dash in [
+            ("dy_band_p20", "20 分位", "dot"),
+            ("dy_band_p50", "50 分位", "dash"),
+            ("dy_band_p80", "80 分位", "dot"),
+        ]:
+            if column in history:
+                _add_line(dy_fig, x, history[column], name, "#98a2b3", width=1.2, dash=dash)
+        _add_line(
+            dy_fig,
+            x,
+            history["dividend_yield_pct"],
+            "股息率（TTM，自算）",
+            "#c62828",
+            width=2.2,
+        )
+        dy_fig.update_layout(
+            **_chart_layout("股息率（TTM，自算）与历史分位带", settings, history)
+        )
+        dy_fig.update_yaxes(title_text="股息率", ticksuffix="%")
+    else:
+        dy_fig = _empty_figure("股息率（TTM，自算）与历史分位带")
     price_fig = go.Figure()
     _add_line(price_fig, x, history.get("close"), "收盘价", index.color or "#2E7D32")
     price_fig.update_layout(**_chart_layout(f"{index.name} 价格走势", settings, history))
@@ -1778,6 +1817,7 @@ def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
         f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False, config={"displaylogo": False}, div_id=div_id)}</div>'
         for fig, div_id in (
             (perf_fig, "chart-perf"),
+            (dy_fig, "chart-etf-dy"),
             (price_fig, "chart-etf-price"),
             (dd_fig, "chart-etf-dd"),
         )
@@ -1785,7 +1825,10 @@ def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
     snapshot_rows = [
         ("PE", _fmt(latest.get("pe_ttm"), 2)),
         ("PB", _fmt(latest.get("pb"), 2)),
-        ("股息率", _fmt(latest.get("dy_pct"), 2, "%")),
+        ("股息率（发行商）", _fmt(latest.get("dy_pct"), 2, "%")),
+        ("股息率（自算 TTM）", _fmt(latest.get("dy_computed_pct"), 2, "%")),
+        ("股息率分位（10Y）", _fmt(latest.get("dy_pctl_10y"), 0, "%")),
+        ("股息率分位（5Y）", _fmt(latest.get("dy_pctl_5y"), 0, "%")),
         ("30日 SEC 收益率", _fmt(latest.get("sec_yield_pct"), 2, "%")),
         ("EPS 增速（3-5 年预期）", _fmt(latest.get("eps_growth_pct"), 2, "%")),
         ("ROE", _fmt(latest.get("roe_pct"), 2, "%")),
@@ -1841,7 +1884,7 @@ def _etf_detail_html(analysis: IndexAnalysis, settings: Settings) -> str:
   {chart_html}
   <h2>估值快照</h2>
   <div class="panel panel-body">
-    <p class="note">发行商页面只提供<b>当前</b>估值快照，没有历史 PE/PB 序列，因此不计算历史分位、格雷厄姆合理 PE 与综合温度，结论显示“数据不足”。下表为发行商公布的当前值；不同发行商口径可能略有差异（PE 为加权调和平均、股息率优先 TTM/分布收益率）。</p>
+    <p class="note">PE/PB 只有发行商<b>当前快照</b>（发行商不提供历史 PE/PB 序列），因此不计算 PE/PB 历史分位、格雷厄姆合理 PE 与综合温度。<b>结论按自算 TTM 股息率的历史分位分档</b>：近 12 个月拆分调整后分红 ÷ 收盘价（分红历史来自 Wisesheets，拆分已调整），分位越高 = 股息率越高 = 越便宜；分档阈值与股票分位口径一致。不同发行商口径可能略有差异（PE 为加权调和平均、股息率优先 TTM/分布收益率）。</p>
     <div class="holdings-wrap">
       <table class="holdings">
         <thead><tr><th>指标</th><th>值</th></tr></thead>

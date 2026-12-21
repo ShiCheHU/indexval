@@ -25,10 +25,12 @@
 from __future__ import annotations
 
 import html as html_lib
+import json
 import re
 from datetime import date, datetime
 from typing import Any
 
+import pandas as pd
 import requests
 
 try:  # curl_cffi 模拟浏览器 TLS 指纹，绕开发行商站点的普通客户端 403
@@ -364,3 +366,89 @@ def fetch_etf_snapshot(symbol: str, timeout: float = 25.0) -> dict[str, Any]:
         raise DataSourceError(f"不支持的 ETF 代码: {symbol}")
     parsed["ticker"] = code
     return parsed
+
+
+WISESHEETS_URL = "https://www.wisesheets.io/{symbol}/dividend-history"
+
+
+def parse_wisesheets_dividends(text: str) -> pd.DataFrame:
+    """解析 Wisesheets 分红历史页内嵌的分红数组（dividendData.historical）。
+
+    Args:
+        text: 页面 HTML（可能含 HTML 转义字符）。
+
+    Returns:
+        DataFrame，列：date（除息日）、dividend（拆分调整后的每股分红，
+        与复权价格序列一致）、raw_dividend（当时公告的原始金额）。
+
+    Raises:
+        DataSourceError: 页面里找不到分红历史数据或结构异常。
+    """
+    unescaped = html_lib.unescape(text)
+    anchor = unescaped.find('"dividendData"')
+    if anchor < 0:
+        raise DataSourceError("Wisesheets 页面找不到 dividendData")
+    start_key = '"historical":['
+    start = unescaped.find(start_key, anchor)
+    if start < 0:
+        raise DataSourceError("Wisesheets 页面找不到 historical 数组")
+    start += len(start_key) - 1  # 指向 '['
+    depth = 0
+    end = -1
+    for position in range(start, len(unescaped)):
+        char = unescaped[position]
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                end = position + 1
+                break
+    if end < 0:
+        raise DataSourceError("Wisesheets 分红数组括号不匹配")
+    try:
+        rows = json.loads(unescaped[start:end])
+    except json.JSONDecodeError as exc:
+        raise DataSourceError(f"Wisesheets 分红数组解析失败: {exc}") from exc
+    if not isinstance(rows, list) or not rows:
+        raise DataSourceError("Wisesheets 分红数组为空")
+    records = []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("date"):
+            continue
+        amount = row.get("adjDividend")
+        if amount is None:
+            amount = row.get("dividend")
+        records.append(
+            {
+                "date": row["date"],
+                "dividend": amount,
+                "raw_dividend": row.get("dividend"),
+            }
+        )
+    frame = pd.DataFrame(records)
+    if frame.empty:
+        raise DataSourceError("Wisesheets 分红数组没有有效行")
+    frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
+    frame["dividend"] = pd.to_numeric(frame["dividend"], errors="coerce")
+    frame["raw_dividend"] = pd.to_numeric(frame["raw_dividend"], errors="coerce")
+    frame = frame.dropna(subset=["date", "dividend"]).sort_values("date")
+    return frame.reset_index(drop=True)[["date", "dividend", "raw_dividend"]]
+
+
+def fetch_etf_dividends(symbol: str, timeout: float = 25.0) -> pd.DataFrame:
+    """抓取美股 ETF 的拆分调整后分红历史（Wisesheets）。
+
+    Args:
+        symbol: ETF 代码（SPYD/SDY/NOBL/SCHD/DVY）。
+        timeout: 下载超时秒数。
+
+    Returns:
+        DataFrame，列：date、dividend、raw_dividend。
+
+    Raises:
+        DataSourceError: 下载或解析失败。
+    """
+    code = str(symbol).upper()
+    text = _get_text(WISESHEETS_URL.format(symbol=code), timeout)
+    return parse_wisesheets_dividends(text)

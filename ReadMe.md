@@ -367,15 +367,17 @@ ERP（ratio）     = (E/P) / 10Y国债收益率
 - 结论阈值与股票 cheap_percentile 一致：≤20 高估、20–40 偏高、40–60 合理、60–80 偏低、>80 低估；
 - 风险指标（波动/回撤）用指数点位计算，与股票口径相同；近 1 年收益为价格指数收益（不含票息再投资，实际持有收益高于该值）。
 
-### 5.7.3 美股红利 ETF 估值（发行商快照）
+### 5.7.3 美股红利 ETF 估值（发行商快照 + 自算股息率历史）
 
-SPYD、SDY、NOBL、SCHD、DVY 是美股红利 ETF。它们的发行商页面只公布**当前**的 PE/PB/股息率快照，没有历史 PE/PB 序列，因此：
+SPYD、SDY、NOBL、SCHD、DVY 是美股红利 ETF。发行商页面只公布**当前**的 PE/PB/股息率快照，没有历史 PE/PB 序列；但可以拿到**分红历史**，因此：
 
-- 估值只展示发行商当前快照（PE、PB、股息率、30日 SEC 收益率、EPS 增速预期、ROE、费用率），并标注快照日期与来源；
-- **不计算**历史 PE/PB 分位、格雷厄姆合理 PE 与综合温度；汇总表“结论”显示“数据不足”，PE/收益率分位与 PB分位列显示当前 PE/PB 数值（不是分位）；
-- 行情（close/volume）来自 Nasdaq 日线（curl_cffi 通道），因此价格走势、业绩走势、回撤、年化波动率、回撤修复、市场温度与恐慌度仍按统一口径计算。
+- PE、PB、股息率、30日 SEC 收益率、EPS 增速预期、ROE、费用率：展示发行商当前快照，并标注快照日期与来源；
+- **股息率历史（自算）**：`近 365 天拆分调整后分红 ÷ 收盘价`（分红来自 Wisesheets，拆分已调整；至少需要 12 个月的分红历史才开始输出），并计算 5 年 / 10 年 / 全历史分位；
+- **结论**按股息率历史分位分档（分位越高 = 股息率越高 = 越便宜；阈值与股票分位口径一致），详情页注明“股息率分位口径”；
+- **不计算** PE/PB 历史分位、格雷厄姆合理 PE 与综合温度；汇总表 PE/收益率分位与 PB分位列显示当前 PE/PB 数值（不是分位）；
+- 行情（close/volume）来自 Nasdaq 日线（curl_cffi 通道），因此价格走势、业绩走势、股息率与分位带图、回撤、年化波动率、回撤修复、市场温度与恐慌度均按统一口径计算。
 
-发行商口径：PE 为加权调和平均（通常 trailing）、PB 为加权调和平均、股息率优先采用 TTM/分布收益率（SPYD/SDY 用 Fund Distribution Yield，SCHD 用 Distribution Yield TTM，DVY 用 12m Trailing Yield，NOBL 用 Robinhood 的股息率）。
+发行商口径：PE 为加权调和平均（通常 trailing）、PB 为加权调和平均、股息率优先采用 TTM/分布收益率（SPYD/SDY 用 Fund Distribution Yield，SCHD 用 Distribution Yield TTM，DVY 用 12m Trailing Yield，NOBL 用 Robinhood 的股息率）。自算 TTM 股息率与发行商快照可能有出入（分红口径、时间点不同），两者都展示在详情页的“估值快照”表中。
 
 ### 5.8 综合估值温度（composite）
 
@@ -486,7 +488,7 @@ SPYD、SDY、NOBL、SCHD、DVY 是美股红利 ETF。它们的发行商页面只
 - “结论”下方的小字是 **PE 分位口径**的结论；只有与主结论不同时才显示，用于提示两套口径的分歧（例如恒生科技 Graham 偏高、PE 分位低估）。
 - 其他指标（盈利收益率、股息率分位、ROE、ERP、格雷厄姆边际、估值温度、1Y/3Y 最大回撤、回撤修复、基金代码）都在详情页。
 - PB 没有蛋卷代码的指数显示“—”；市场温度/恐慌度历史不足时显示“—”。
-- **ETF 行**（SPYD/SDY/NOBL/SCHD/DVY）：股息/收益率列显示当前股息率，PE/收益率分位与 PB分位列显示发行商当前 PE/PB 快照（无历史分位），结论显示“数据不足”；详情页的估值快照表列出完整字段与快照日期。
+- **ETF 行**（SPYD/SDY/NOBL/SCHD/DVY）：股息/收益率列显示当前股息率，PE/收益率分位与 PB分位列显示发行商当前 PE/PB 快照（无历史分位），**结论基于自算 TTM 股息率的历史分位**（分位越高越便宜）；详情页的估值快照表列出完整字段与快照日期，并有股息率历史与分位带图。
 
 ### 详情页 `reports/detail_<id>.html`
 
@@ -577,6 +579,8 @@ SPYD、SDY、NOBL、SCHD、DVY 是美股红利 ETF。它们的发行商页面只
 | Damodaran 行业股权成本/增速 | NYU Stern `wacc.xls` / `waccemerg.xls` / `fundgr.xls` | 已接入（行业等效合理 PE，每年 1 月更新） |
 | 美股个股行业（ICB） | Nasdaq 个股 summary（Sector/Industry 字段，本地缓存） | 已接入（SPY/QQQ 持仓行业占比与等效合理 PE） |
 | FactSet Earnings Insight 周报 | advantage.factset.com 免费 PDF（每周五） | 已接入（标普500 forward/trailing P/E、盈利预期对照） |
+| 美股 ETF 发行商估值快照 | SSGA / Schwab / iShares 基金页；NOBL 用 Robinhood | 已接入（仅当前快照，PE/PB/股息率/费用率等） |
+| 美股 ETF 分红历史（拆分调整后） | Wisesheets `wisesheets.io/{ticker}/dividend-history` | 已接入（自算 TTM 股息率历史与分位） |
 | 申万行业分类/行业估值 | 申万/巨潮 | 待接入 |
 
 免费接口可能变更；抓取失败会记日志并继续其他指数。建议定期运行：
@@ -596,7 +600,7 @@ cd Money
 pytest -q
 ```
 
-当前 **134 个测试**，覆盖：估值聚合、格雷厄姆、分位、增速、行业修正（含等效合理 PE）、风险、市场温度/恐慌度、评分、配置、适配器解析（中证/蛋卷/国证/Nasdaq/HSI/东方财富/Damodaran/FactSet）、流水线、HTML 生成、DuckDB 读写与周频估值合并。
+当前 **138 个测试**，覆盖：估值聚合、格雷厄姆、分位、增速、行业修正（含等效合理 PE）、风险、市场温度/恐慌度、评分、配置、适配器解析（中证/蛋卷/国证/Nasdaq/HSI/东方财富/Damodaran/FactSet）、流水线、HTML 生成、DuckDB 读写与周频估值合并。
 
 ### 数据源可用性探测（联网）
 
@@ -639,7 +643,7 @@ python test/probe_data_sources.py
 15. **行业等效合理 PE 的覆盖限制**：A 股行业标签依赖东方财富接口，限流较凶；结果按股票缓存（`stock_industry`），每次抓取逐批补齐、中断不丢进度；创业板仅前十大权重（覆盖约 48%，低于 80% 门槛不输出）；美股个股行业用 Nasdaq 全市场筛选器批量接口 + 本地缓存。
 16. **FactSet 周报只解析指数级指标**：行业级 forward P/E 在周报中只出现在文字叙述（不全），暂不解析；行业对照请用本项目的行业合理 PE。
 17. **债券指数的收益率是代理值**：7-10 年国债指数的准确收益率来自中债估值曲线（不免费），本项目用 10Y 国债收益率近似；两者久期接近但口径不同。债券指数无成交量，市场温度/恐慌度不可用。
-18. **美股红利 ETF 只有当前估值快照**：发行商页面不提供历史 PE/PB 序列，无法计算历史分位、格雷厄姆合理 PE 与综合温度；NOBL 的 ProShares 官网被 Cloudflare 拦截，PE/股息率取自 Robinhood 基金页（无 PB）。
+18. **美股红利 ETF 缺历史 PE/PB**：发行商页面不提供历史 PE/PB 序列，只展示当前快照；PE/PB 分位、格雷厄姆合理 PE 与综合温度无法计算。可自算 TTM 股息率历史（Wisesheets 拆分调整后分红 ÷ 收盘价）并用股息率分位出结论。NOBL 的 ProShares 官网被 Cloudflare 拦截，PE/股息率取自 Robinhood 基金页（无 PB）。
 
 ### 路线图
 

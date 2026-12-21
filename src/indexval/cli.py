@@ -53,7 +53,7 @@ from indexval.adapters.eastmoney import (
     fetch_eastmoney_history,
     fetch_stock_industries,
 )
-from indexval.adapters.etf import fetch_etf_snapshot
+from indexval.adapters.etf import fetch_etf_dividends, fetch_etf_snapshot
 from indexval.adapters.factset import (
     factset_db_rows,
     fetch_latest_earnings_insight,
@@ -1033,16 +1033,28 @@ def _fetch_etf_index(
         snapshot = fetch_etf_snapshot(index_cfg.index_code)
     except (DataSourceError, ValueError, OSError) as exc:
         LOGGER.warning("  %s 的估值快照抓取失败: %s", index_cfg.name, exc)
-        return
-    db.upsert_etf_valuation(conn, index_cfg.id, snapshot)
-    LOGGER.info(
-        "  估值快照：PE=%s PB=%s 股息率=%s%%（%s，%s）",
-        snapshot.get("pe"),
-        snapshot.get("pb"),
-        snapshot.get("dividend_yield_pct"),
-        snapshot.get("as_of"),
-        snapshot.get("source"),
-    )
+        snapshot = None
+    if snapshot:
+        db.upsert_etf_valuation(conn, index_cfg.id, snapshot)
+        LOGGER.info(
+            "  估值快照：PE=%s PB=%s 股息率=%s%%（%s，%s）",
+            snapshot.get("pe"),
+            snapshot.get("pb"),
+            snapshot.get("dividend_yield_pct"),
+            snapshot.get("as_of"),
+            snapshot.get("source"),
+        )
+    try:
+        dividends = fetch_etf_dividends(index_cfg.index_code)
+        count = db.upsert_etf_dividends(conn, index_cfg.id, dividends)
+        LOGGER.info(
+            "  分红历史：%s 条（%s ~ %s）",
+            count,
+            dividends["date"].min().date(),
+            dividends["date"].max().date(),
+        )
+    except (DataSourceError, ValueError, OSError) as exc:
+        LOGGER.warning("  %s 的分红历史抓取失败: %s", index_cfg.name, exc)
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
@@ -1176,6 +1188,11 @@ def _load_analyses(
                 if index_cfg.asset_class == "etf"
                 else None
             )
+            etf_dividends = (
+                db.load_etf_dividends(conn, index_cfg.id)
+                if index_cfg.asset_class == "etf"
+                else None
+            )
             try:
                 analysis = analyze_index(
                     index_cfg,
@@ -1188,6 +1205,7 @@ def _load_analyses(
                     industry_metrics,
                     industry_growth,
                     etf_snapshot=etf_snapshot,
+                    etf_dividends=etf_dividends,
                 )
             except ValueError as exc:
                 LOGGER.error("计算 %s 失败: %s", index_cfg.name, exc)

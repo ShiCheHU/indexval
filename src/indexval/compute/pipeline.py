@@ -238,14 +238,16 @@ def _finalize_etf_analysis(
     settings: Settings,
     warnings: list[str],
     snapshot: Mapping[str, Any] | None,
+    dividends: pd.DataFrame | None = None,
 ) -> IndexAnalysis:
-    """完成美股 ETF 分析：价格/风险来自日线，估值来自发行商快照。
+    """完成美股 ETF 分析：价格/风险来自日线，估值来自发行商快照 + 股息率历史。
 
     发行商页面只提供当前 PE/PB/股息率快照（没有历史 PE/PB 序列），因此：
-    - 估值：展示 PE、PB、股息率、SEC 收益率等快照，不计算历史分位、
-      格雷厄姆合理 PE、综合温度，结论为“数据不足”；
-    - 风险指标与市场温度/恐慌度用 Nasdaq 日线（close/volume）计算，
-      口径与指数一致。
+    - PE/PB 只展示当前快照，不计算 PE/PB 历史分位、格雷厄姆合理 PE、综合温度；
+    - 用「近 12 个月拆分调整后分红 ÷ 收盘价」自算 TTM 股息率历史，计算
+      股息率分位（5/10 年/全历史）；有股息率历史时，“结论”按股息率分位分档
+      （分位越高 = 股息率越高 = 越便宜）；
+    - 风险指标与市场温度/恐慌度用 Nasdaq 日线（close/volume）计算。
 
     Args:
         index_cfg: 指数配置（asset_class=etf）。
@@ -253,6 +255,7 @@ def _finalize_etf_analysis(
         settings: 全局配置。
         warnings: 数据质量提示（会过滤与 PE 历史无关的提示）。
         snapshot: 发行商估值快照（adapters.etf.fetch_etf_snapshot 的输出）。
+        dividends: 拆分调整后的分红历史（date、amount），可为 None。
 
     Returns:
         IndexAnalysis。
@@ -261,10 +264,6 @@ def _finalize_etf_analysis(
     snap = dict(snapshot or {})
     if not snap:
         warnings.append("未获取到 ETF 估值快照（先运行 fetch）；PE/PB/股息率为空")
-    warnings.append(
-        "ETF 仅有发行商当前估值快照，无历史 PE/PB 序列：不计算历史分位、"
-        "格雷厄姆合理 PE 与综合温度"
-    )
 
     returns = to_returns(frame["close"])
     risk_days = int(252 * settings.risk.window_years)
@@ -297,11 +296,64 @@ def _finalize_etf_analysis(
         window_days=settings.sentiment.window_days,
     )
 
+    # 自算 TTM 股息率：近 12 个月拆分调整后分红 / 收盘价
+    dividend_yield = pd.Series(
+        np.nan, index=frame.index, name="dividend_yield_pct", dtype=float
+    )
+    if dividends is not None and not dividends.empty:
+        div_frame = dividends.copy()
+        date_col = "ex_date" if "ex_date" in div_frame.columns else "date"
+        amount_col = "amount" if "amount" in div_frame.columns else "dividend"
+        div_frame["_date"] = pd.to_datetime(
+            div_frame[date_col], errors="coerce"
+        ).dt.normalize()
+        div_frame["_amount"] = pd.to_numeric(div_frame[amount_col], errors="coerce")
+        div_frame = div_frame.dropna(subset=["_date", "_amount"])
+        div_frame = div_frame[div_frame["_amount"] > 0]
+        if not div_frame.empty:
+            div_series = pd.Series(
+                div_frame["_amount"].to_numpy(),
+                index=pd.DatetimeIndex(div_frame["_date"]),
+            )
+            div_series = div_series[
+                ~div_series.index.duplicated(keep="last")
+            ].sort_index()
+            full_index = div_series.index.union(frame.index)
+            trailing = (
+                div_series.reindex(full_index)
+                .fillna(0.0)
+                .rolling("365D")
+                .sum()
+                .reindex(frame.index)
+            )
+            # 分红历史不足 12 个月时不出股息率，避免把不完整年度的分红当年化
+            valid = frame.index >= (div_series.index.min() + pd.Timedelta(days=365))
+            trailing = trailing.where(valid)
+            dividend_yield = (
+                (trailing / frame["close"]).where(frame["close"] > 0) * 100.0
+            ).fillna(np.nan).rename("dividend_yield_pct")
+    has_dy_history = bool(dividend_yield.notna().any())
+
+    dy_pctl: dict[str, float | None] = {}
+    if has_dy_history:
+        for window in settings.valuation.percentile_windows_years:
+            label = _window_label(window)
+            dy_pctl[label] = latest_percentile(
+                dividend_yield.dropna(), window_years=window
+            )
+    dy_pctl_preferred = _preferred_percentile(dy_pctl) if dy_pctl else None
+
     history = frame.copy()
     history["drawdown"] = risk_drawdown
     history["rolling_volatility"] = rolling_volatility(
         returns, window=risk_days
     ).reindex(history.index)
+    history["dividend_yield_pct"] = dividend_yield
+    if has_dy_history:
+        dy_bands = rolling_quantile_bands(
+            dividend_yield.dropna(), settings.report.default_window_years
+        )
+        history = history.join(dy_bands.add_prefix("dy_band_"), how="left")
     history = history.reset_index()
 
     latest: dict[str, Any] = {
@@ -316,6 +368,9 @@ def _finalize_etf_analysis(
         "roe_pct": _finite(snap.get("roe_pct")),
         "snapshot_as_of": snap.get("as_of"),
         "snapshot_source": snap.get("source"),
+        "dy_computed_pct": (
+            _finite(dividend_yield.dropna().iloc[-1]) if has_dy_history else None
+        ),
         "market_heat": _finite(heat_score),
         "market_heat_components": {
             key: _finite(value) for key, value in heat_parts.items()
@@ -335,9 +390,30 @@ def _finalize_etf_analysis(
         "return_1y_pct": _finite(one_year_return),
         "temperature": None,
     }
-    conclusion = band_for_value(None, settings.report.graham_conclusion_bands)
+    for label, value in dy_pctl.items():
+        latest[f"dy_pctl_{label}"] = _finite(value)
+    if dy_pctl_preferred is not None:
+        latest["dy_pctl_preferred"] = _finite(dy_pctl_preferred)
+
+    if has_dy_history and dy_pctl_preferred is not None and np.isfinite(dy_pctl_preferred):
+        conclusion = band_for_value(
+            float(dy_pctl_preferred),
+            settings.report.cheap_percentile_conclusion_bands,
+        )
+        conclusion_basis = "etf_dividend_yield_percentile"
+        warnings.append(
+            "ETF 无历史 PE/PB 序列：PE/PB 仅发行商当前快照，不计算 PE/PB 分位、"
+            "格雷厄姆合理 PE 与综合温度；结论基于股息率历史分位（自算 TTM 股息率，越高越便宜）"
+        )
+    else:
+        conclusion = band_for_value(None, settings.report.graham_conclusion_bands)
+        conclusion_basis = "etf_snapshot"
+        warnings.append(
+            "ETF 仅有发行商当前估值快照，无历史 PE/PB 序列且无分红历史："
+            "不计算历史分位、格雷厄姆合理 PE 与综合温度"
+        )
     latest["conclusion"] = conclusion
-    latest["conclusion_basis"] = "etf_snapshot"
+    latest["conclusion_basis"] = conclusion_basis
     return IndexAnalysis(
         index=index_cfg,
         history=history,
@@ -447,6 +523,7 @@ def analyze_index(
     industry_metrics: pd.DataFrame | None = None,
     industry_growth: pd.DataFrame | None = None,
     etf_snapshot: Mapping[str, Any] | None = None,
+    etf_dividends: pd.DataFrame | None = None,
 ) -> IndexAnalysis:
     """计算单个指数的完整分析结果。
 
@@ -466,6 +543,8 @@ def analyze_index(
             （industry_code/growth_pct），用于新兴市场行业增速；可为 None。
         etf_snapshot: 美股 ETF 发行商估值快照（adapters.etf.fetch_etf_snapshot），
             仅 asset_class=etf 时使用；可为 None。
+        etf_dividends: 美股 ETF 拆分调整后分红历史（date、amount），
+            用于自算 TTM 股息率历史；仅 asset_class=etf 时使用。
 
     Returns:
         IndexAnalysis。
@@ -540,7 +619,7 @@ def analyze_index(
         return _finalize_bond_analysis(index_cfg, frame, settings, warnings)
     if index_cfg.asset_class == "etf":
         return _finalize_etf_analysis(
-            index_cfg, frame, settings, warnings, etf_snapshot
+            index_cfg, frame, settings, warnings, etf_snapshot, etf_dividends
         )
 
     # 历史股息率：全收益指数 / 价格指数的 12 个月收益差
