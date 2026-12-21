@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
 import android.view.View;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -268,8 +269,10 @@ public class MainActivity extends Activity {
 
     private void showTokenDialog(Runnable onSaved) {
         final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        // 显式设置密码变换：部分系统版本上 setSingleLine 会重置 inputType，导致明文显示
+        input.setTransformationMethod(PasswordTransformationMethod.getInstance());
         input.setHint("粘贴 GitHub Token（github_pat_…）");
         String existing = prefs.getString(KEY_TOKEN, "");
         input.setText(existing);
