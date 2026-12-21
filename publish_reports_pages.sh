@@ -13,7 +13,8 @@
 #   ./publish_reports_pages.sh reports     # 指定报告目录
 #
 # 前置条件：
-#   - 已安装并登录 GitHub CLI（gh auth login）
+#   - 已安装并登录 GitHub CLI（gh auth login）；GitHub Actions 中可用
+#     GH_TOKEN 环境变量代替本地登录
 #   - 当前目录是一个已关联 GitHub origin 的 git 仓库
 #   - 已生成 reports/index.html
 #
@@ -21,6 +22,7 @@
 #   - 仓库会变为 public，代码和配置对所有人可见；不要放密钥/个人信息。
 #   - gh-pages 分支每次都是新的单提交并 force push，避免报告历史无限膨胀。
 #   - 首次发布后 GitHub Pages 可能需要 1–2 分钟才生效。
+#   - 在 Actions 里运行时，Pages 设置更新失败只警告不失败（页面通常仍能部署）。
 # =============================================================================
 
 set -euo pipefail
@@ -48,8 +50,14 @@ gh auth setup-git >/dev/null
 OWNER_REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 OWNER="${OWNER_REPO%%/*}"
 REPO="${OWNER_REPO##*/}"
-LOGIN="$(gh api user --jq .login)"
-USER_ID="$(gh api user --jq .id)"
+# GitHub Actions 的 GITHUB_TOKEN 不能调用 /user（安装令牌），此时用触发者身份提交。
+LOGIN="${GITHUB_ACTOR:-}"
+if [ -z "$LOGIN" ]; then
+  LOGIN="$(gh api user --jq .login 2>/dev/null || true)"
+fi
+[ -n "$LOGIN" ] || LOGIN="github-actions"
+USER_ID="$(gh api user --jq .id 2>/dev/null || true)"
+AUTHOR_EMAIL="${USER_ID:+${USER_ID}+}${LOGIN}@users.noreply.github.com"
 
 VISIBILITY="$(gh repo view "$OWNER_REPO" --json visibility --jq .visibility)"
 if [ "$VISIBILITY" != "PUBLIC" ]; then
@@ -71,7 +79,7 @@ touch "$TMP_DIR/.nojekyll"
   git remote add origin "https://github.com/$OWNER_REPO.git"
   git add -A
   git -c user.name="$LOGIN" \
-      -c user.email="${USER_ID}+${LOGIN}@users.noreply.github.com" \
+      -c user.email="$AUTHOR_EMAIL" \
       commit -m "Publish reports $(date '+%Y-%m-%d %H:%M')" >/dev/null
   git -c http.version=HTTP/1.1 \
       -c http.postBuffer=524288000 \
@@ -80,10 +88,18 @@ touch "$TMP_DIR/.nojekyll"
 
 say "启用/更新 GitHub Pages"
 PAGES_JSON='{"build_type":"legacy","source":{"branch":"gh-pages","path":"/"}}'
+pages_ok=1
 if gh api "repos/$OWNER_REPO/pages" >/dev/null 2>&1; then
-  printf '%s' "$PAGES_JSON" | gh api -X PUT "repos/$OWNER_REPO/pages" --input - >/dev/null
+  printf '%s' "$PAGES_JSON" | gh api -X PUT "repos/$OWNER_REPO/pages" --input - >/dev/null || pages_ok=0
 else
-  printf '%s' "$PAGES_JSON" | gh api -X POST "repos/$OWNER_REPO/pages" --input - >/dev/null
+  printf '%s' "$PAGES_JSON" | gh api -X POST "repos/$OWNER_REPO/pages" --input - >/dev/null || pages_ok=0
+fi
+if [ "$pages_ok" -ne 1 ]; then
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    say "警告：更新 Pages 设置失败（可能缺少 pages:write 权限）；gh-pages 已推送，页面通常仍会更新"
+  else
+    die "更新 GitHub Pages 设置失败"
+  fi
 fi
 
 PAGES_URL="https://$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]').github.io/$REPO/"
