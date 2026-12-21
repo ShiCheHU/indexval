@@ -172,6 +172,9 @@ a { color: #175cd3; }
   .card { padding: 10px; }
   .card .value { font-size: 18px; }
   .chart { margin: 12px 0; padding: 2px 2px 0; border-radius: 10px; }
+  /* 窄屏隐藏 Plotly 工具条（会压住标题）；图表仍支持触摸缩放/拖动 */
+  .chart .modebar-container, .chart .modebar { display: none !important; }
+  .chart .gtitle { font-size: 12.5px !important; }
   .kv { grid-template-columns: 1fr; }
   table.summary { min-width: 840px; }
   table.summary th, table.summary td { padding: 9px 10px; }

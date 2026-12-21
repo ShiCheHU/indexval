@@ -310,13 +310,27 @@ def _fetch_volume_proxy(
     provider = index_cfg.volume_provider
     code = index_cfg.volume_code or index_cfg.index_code
     if provider == "nasdaq":
-        frame, raw = fetch_nasdaq_history(
-            client,
-            code,
-            index_cfg.start_date,
-            today,
-            asset_class=index_cfg.volume_asset_class,
-        )
+        try:
+            frame, raw = fetch_nasdaq_history_curl(
+                code,
+                index_cfg.start_date,
+                today,
+                asset_class=index_cfg.volume_asset_class,
+                timeout=client.timeout_seconds,
+            )
+        except DataSourceError as exc:
+            LOGGER.warning(
+                "%s: Nasdaq 成交量代理 curl_cffi 抓取失败，改用 requests: %s",
+                index_cfg.name,
+                exc,
+            )
+            frame, raw = fetch_nasdaq_history(
+                client,
+                code,
+                index_cfg.start_date,
+                today,
+                asset_class=index_cfg.volume_asset_class,
+            )
     elif provider == "cni":
         frame, raw = fetch_cni_index_history(
             client, code, index_cfg.start_date, today

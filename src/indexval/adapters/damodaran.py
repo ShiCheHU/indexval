@@ -34,6 +34,11 @@ import pandas as pd
 
 from indexval.adapters.base import DataSourceError, HttpClient
 
+try:  # curl_cffi 模拟 Chrome TLS 指纹；普通 requests 访问 Nasdaq 容易读超时
+    from curl_cffi import requests as curl_requests
+except ImportError:  # pragma: no cover - 依赖缺失时退回 HttpClient
+    curl_requests = None
+
 WACC_URLS = {
     "us": "https://www.stern.nyu.edu/~adamodar/pc/datasets/wacc.xls",
     "emerging": "https://www.stern.nyu.edu/~adamodar/pc/datasets/waccemerg.xls",
@@ -275,17 +280,40 @@ def fetch_nasdaq_stock_sector(
         {"ticker", "sector", "industry"}；请求失败返回空字段（不抛异常，
         便于批量调用时跳过失败项）。
     """
+    url = "https://api.nasdaq.com/api/quote/{symbol}/summary".format(
+        symbol=str(ticker).upper()
+    )
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nasdaq.com/",
+    }
     try:
-        payload = client.get_json(
-            "https://api.nasdaq.com/api/quote/{symbol}/summary".format(
-                symbol=str(ticker).upper()
-            ),
-            params={"assetclass": "stocks"},
-            headers={
-                "Accept": "application/json, text/plain, */*",
-                "Referer": "https://www.nasdaq.com/",
-            },
-        )
+        payload = None
+        if curl_requests is not None:
+            try:
+                response = curl_requests.get(
+                    url,
+                    params={"assetclass": "stocks"},
+                    impersonate="chrome",
+                    timeout=min(client.timeout_seconds, 15.0),
+                    headers={
+                        **headers,
+                        "User-Agent": (
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                            "AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+                        ),
+                    },
+                )
+                if response.status_code == 200:
+                    payload = response.json()
+            except Exception:  # noqa: BLE001 - curl_cffi 失败退回 requests
+                payload = None
+        if payload is None:
+            payload = client.get_json(
+                url,
+                params={"assetclass": "stocks"},
+                headers=headers,
+            )
         return parse_nasdaq_summary(payload)
     except DataSourceError:
         return {"ticker": str(ticker).upper(), "sector": "", "industry": ""}

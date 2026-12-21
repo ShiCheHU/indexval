@@ -148,14 +148,32 @@ def fetch_nasdaq_screener(client: HttpClient) -> pd.DataFrame:
     Raises:
         DataSourceError: 请求或解析失败。
     """
-    payload = client.get_json(
-        "https://api.nasdaq.com/api/screener/stocks",
-        params={"tableonly": "true", "limit": "25", "offset": "0", "download": "true"},
-        headers={
-            "Accept": "application/json, text/plain, */*",
-            "Referer": "https://www.nasdaq.com/",
-        },
-    )
+    url = "https://api.nasdaq.com/api/screener/stocks"
+    params = {"tableonly": "true", "limit": "25", "offset": "0", "download": "true"}
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nasdaq.com/",
+    }
+    if curl_requests is not None:
+        try:
+            response = curl_requests.get(
+                url,
+                params=params,
+                impersonate="chrome",
+                timeout=client.timeout_seconds,
+                headers={
+                    **headers,
+                    "User-Agent": (
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
+                    ),
+                },
+            )
+            if response.status_code == 200:
+                return parse_nasdaq_screener(response.json())
+        except Exception:  # noqa: BLE001 - curl_cffi 异常类型随版本变化，失败退回 requests
+            pass
+    payload = client.get_json(url, params=params, headers=headers)
     return parse_nasdaq_screener(payload)
 
 
