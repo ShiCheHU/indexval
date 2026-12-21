@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  指数估值 Android 壳应用（WebView）。
+
+  - 页面来自 GitHub Pages：https://shichehu.github.io/indexval/
+  - 每日估值更新由 GitHub Actions（.github/workflows/daily-update.yml）完成；
+    App 内可查看最新报告、刷新页面，配置 GitHub Token 后可“立即更新”。
+  - 仅需网络权限，不读取本地存储、不收集任何数据。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.indexval.app">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

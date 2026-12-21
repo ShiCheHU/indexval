@@ -99,6 +99,17 @@ Money/
 ├── requirements.txt           # 快速安装依赖
 ├── upload_to_github.sh        # 一键上传代码到 GitHub（GitHub CLI）
 ├── publish_reports_pages.sh   # 把 reports/ 发布到 GitHub Pages
+├── .github/workflows/
+│   └── daily-update.yml       # GitHub Actions 每日自动更新（fetch + report + 发布 Pages）
+├── android/                   # 安卓 App（原生 WebView 壳，无 Gradle 构建）
+│   ├── AndroidManifest.xml    # 清单（仅 INTERNET 权限）
+│   ├── src/com/indexval/app/MainActivity.java
+│   ├── res/                   # 布局、主题、图标
+│   ├── build_apk.sh           # aapt2/d8/apksigner 构建脚本
+│   └── indexval.apk           # 已编译的 APK（供 Pages 下载）
+├── seed/
+│   ├── valtool.duckdb.gz      # Actions 首次运行用的数据库种子（约 2MB）
+│   └── README.md
 ├── config/
 │   ├── settings.yaml          # 全局参数（方法、格雷厄姆参数、分位窗口、评分权重、报告阈值）
 │   └── indices.yaml           # 指数注册表（代码、数据源、基金代码、启用状态）
@@ -644,6 +655,8 @@ python test/probe_data_sources.py
 16. **FactSet 周报只解析指数级指标**：行业级 forward P/E 在周报中只出现在文字叙述（不全），暂不解析；行业对照请用本项目的行业合理 PE。
 17. **债券指数的收益率是代理值**：7-10 年国债指数的准确收益率来自中债估值曲线（不免费），本项目用 10Y 国债收益率近似；两者久期接近但口径不同。债券指数无成交量，市场温度/恐慌度不可用。
 18. **美股红利 ETF 缺历史 PE/PB**：发行商页面不提供历史 PE/PB 序列，只展示当前快照；PE/PB 分位、格雷厄姆合理 PE 与综合温度无法计算。可自算 TTM 股息率历史（Wisesheets 拆分调整后分红 ÷ 收盘价）并用股息率分位出结论。NOBL 的 ProShares 官网被 Cloudflare 拦截，PE/股息率取自 Robinhood 基金页（无 PB）。
+19. **安卓 App 是 WebView 壳**：抓取、计算与发布仍在 GitHub Actions（或本机）完成，App 不本地抓取；手机“立即更新”依赖 GitHub API 可访问且需自备 PAT（明文存于 App 私有 SharedPreferences）。APK 未上架应用商店，需手动允许安装未知来源应用。
+20. **Actions 在海外网络**：国内数据源从 GitHub 服务器访问可能失败或受限流；失败时保留旧数据继续出报告，数据新鲜度请以页面“数据日期”和 Actions 日志为准。
 
 ### 路线图
 
@@ -654,9 +667,28 @@ python test/probe_data_sources.py
 
 ---
 
-## 12. 定时更新
+## 12. 定时更新与安卓 App
 
-工具本身不常驻。macOS 可用 launchd 或 cron 调用：
+### 12.1 云端每日自动更新（GitHub Actions）
+
+`.github/workflows/daily-update.yml` 每天北京时间约 06:30（22:30 UTC，美股收盘后）自动运行，不需要自己的电脑开机：
+
+1. 从 Actions 缓存恢复 `data/valtool.duckdb`（首次运行解压仓库里的 `seed/valtool.duckdb.gz`）；
+2. `python -m indexval.cli fetch` 抓取最新数据（单个数据源失败只警告，保留旧数据继续）；
+3. `python -m indexval.cli report` 生成报告；
+4. `./publish_reports_pages.sh` 推送到 `gh-pages` 分支（GitHub Pages）；
+5. 把更新后的数据库存回 Actions 缓存，供下次增量更新。
+
+手动触发：GitHub 仓库 → Actions → **Daily valuation update** → **Run workflow**；或在安卓 App 里点“立即更新”。
+
+说明：
+- GitHub 的定时任务可能有几分钟到几十分钟延迟；公开仓库 Actions 免费且不限分钟数。
+- `seed/valtool.duckdb.gz` 只是首次引导用的数据库种子（由本地 `data/valtool.duckdb` 压缩）；之后的增量数据保存在 Actions 缓存里。缓存丢失时会重新从种子开始。
+- Actions 运行在海外服务器，中证/东方财富/蛋卷/国证等国内数据源可能限流或访问失败；失败时该指数保留旧值，报告照常生成并发布。可在 Actions 日志中查看每次抓取结果与告警。
+
+### 12.2 本机定时更新（可选）
+
+macOS 仍可用 launchd 或 cron 调用：
 
 ```bash
 # 每天 20:30 更新（示例）
@@ -664,6 +696,22 @@ python test/probe_data_sources.py
 ```
 
 注意：交易日与节假日由数据源决定；非交易日抓取不会报错，只是没有新数据。若机器休眠错过时间，下次运行会自动补齐（DuckDB 幂等写入）。
+
+### 12.3 安卓 App
+
+- **下载安装**：手机浏览器打开 <https://shichehu.github.io/indexval/indexval.apk>（汇总页页脚也有“安卓 App 下载”），允许安装未知来源应用即可；USB 调试连接时也可以 `adb install -r dist/indexval.apk`。
+- **功能**：
+  - WebView 展示 GitHub Pages 报告；站内链接（详情页/返回）在 App 内打开，站外链接交给系统浏览器。
+  - 顶部按钮：**刷新**（清缓存重新加载最新页面）、**立即更新**（调用 GitHub Actions `workflow_dispatch`，轮询状态，完成后自动刷新）、**设置**（填写/清除 GitHub Token）。
+  - 每日 06:30 自动更新在云端完成，App 只展示最新结果，**不填 Token 也能每天看到新数据**；点“立即更新”才需要 Token。
+- **GitHub Token（可选）**：GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token；Repository access 只选 `ShiCheHU/indexval`；Permissions：**Actions → Read and write**、**Contents → Read**。Token 只保存在手机 App 私有存储（SharedPreferences），不会上传到其他地方。
+- **自行编译**（不依赖 Gradle / Android Studio，只需 JDK 17 + Android SDK Build-Tools 34）：
+
+  ```bash
+  ./android/build_apk.sh      # 产物：dist/indexval.apk 与 android/indexval.apk
+  ```
+
+  首次运行会自动在 `~/.android-keys/` 生成签名密钥与随机密码（不进入仓库，请勿删除，否则覆盖安装会因签名不同失败）。源码在 `android/src/com/indexval/app/MainActivity.java`，最低支持 Android 8.0（API 26），仅申请网络权限，APK 约 30KB。
 
 ---
 

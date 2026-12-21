@@ -71,6 +71,10 @@ say "把 $REPORT_DIR/ 发布到 gh-pages 分支"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 cp -R "$REPORT_DIR"/. "$TMP_DIR"/
+# 站点根目录同时提供安卓 App 下载（汇总页页脚链接 indexval.apk）
+if [ -f "$PROJECT_DIR/android/indexval.apk" ]; then
+  cp "$PROJECT_DIR/android/indexval.apk" "$TMP_DIR/indexval.apk"
+fi
 touch "$TMP_DIR/.nojekyll"
 
 (

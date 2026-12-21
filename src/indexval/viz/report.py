@@ -160,6 +160,22 @@ table.holdings tbody tr:hover { background: #f8fafc; }
 footer { margin-top: 34px; color: var(--muted); font-size: 12px; }
 .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #eef2f6; color: #475467; font-size: 12px; margin-left: 8px; }
 a { color: #175cd3; }
+/* 手机 / 窄屏（Android App 的 WebView 也是 360–420px 宽） */
+@media (max-width: 720px) {
+  body { padding: 14px 10px 40px; font-size: 13.5px; }
+  h1 { font-size: 21px; }
+  h2 { font-size: 16px; margin: 20px 0 10px; }
+  header.page { margin-bottom: 14px; }
+  .meta span { display: inline-block; white-space: normal; margin-right: 10px; }
+  .panel-body { padding: 12px; }
+  .cards { grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); gap: 8px; }
+  .card { padding: 10px; }
+  .card .value { font-size: 18px; }
+  .chart { margin: 12px 0; padding: 2px 2px 0; border-radius: 10px; }
+  .kv { grid-template-columns: 1fr; }
+  table.summary { min-width: 840px; }
+  table.summary th, table.summary td { padding: 9px 10px; }
+}
 """
 
 _SYNC_JS = """
@@ -644,7 +660,7 @@ def _summary_html(
     </table>
   </div>
   <p class="note">表格只保留结论、股息率、PE分位、PB分位、市场温度与恐慌度；盈利收益率、PE 分位、ERP、格雷厄姆边际、ROE、波动、回撤、基金代码等请点进详情页查看。市场温度 1–100 越高表示近期成交越活跃；恐慌度 1–100 越高表示下跌日成交占比越大；估值温度在详情页单独展示。</p>
-  <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。</footer>
+  <footer>indexval · 数据来源：中证指数、蛋卷、国证、Nasdaq、恒生指数公司、东方财富 · 本页仅为个人研究工具输出，不构成投资建议。 · <a href="indexval.apk">安卓 App 下载</a></footer>
 </div>
 <script>{_SORT_JS}</script>
 </body>
