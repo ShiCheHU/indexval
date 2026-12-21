@@ -91,18 +91,16 @@ touch "$TMP_DIR/.nojekyll"
 )
 
 say "启用/更新 GitHub Pages"
-PAGES_JSON='{"build_type":"legacy","source":{"branch":"gh-pages","path":"/"}}'
-pages_ok=1
-if gh api "repos/$OWNER_REPO/pages" >/dev/null 2>&1; then
-  printf '%s' "$PAGES_JSON" | gh api -X PUT "repos/$OWNER_REPO/pages" --input - >/dev/null || pages_ok=0
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  # Actions 的 GITHUB_TOKEN 无权修改 Pages 设置（会 403），但推送 gh-pages
+  # 会自动触发 Pages 构建；Pages 已在本地首次发布时配置过即可。
+  say "Actions 环境：跳过 Pages 设置更新（gh-pages 推送会自动触发构建）"
 else
-  printf '%s' "$PAGES_JSON" | gh api -X POST "repos/$OWNER_REPO/pages" --input - >/dev/null || pages_ok=0
-fi
-if [ "$pages_ok" -ne 1 ]; then
-  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-    say "警告：更新 Pages 设置失败（可能缺少 pages:write 权限）；gh-pages 已推送，页面通常仍会更新"
+  PAGES_JSON='{"build_type":"legacy","source":{"branch":"gh-pages","path":"/"}}'
+  if gh api "repos/$OWNER_REPO/pages" >/dev/null 2>&1; then
+    printf '%s' "$PAGES_JSON" | gh api -X PUT "repos/$OWNER_REPO/pages" --input - >/dev/null
   else
-    die "更新 GitHub Pages 设置失败"
+    printf '%s' "$PAGES_JSON" | gh api -X POST "repos/$OWNER_REPO/pages" --input - >/dev/null
   fi
 fi
 

@@ -257,13 +257,29 @@ def _fetch_price_history(
     if provider == "cni":
         return fetch_cni_index_history(client, code, index_cfg.start_date, today)
     if provider == "nasdaq":
-        return fetch_nasdaq_history(
-            client,
-            code,
-            index_cfg.start_date,
-            today,
-            asset_class=index_cfg.price_asset_class,
-        )
+        # Nasdaq 对普通 requests 读超时较常见（GitHub Actions 上尤其明显），
+        # 优先用 curl_cffi 模拟 Chrome；失败再退回 requests。
+        try:
+            return fetch_nasdaq_history_curl(
+                code,
+                index_cfg.start_date,
+                today,
+                asset_class=index_cfg.price_asset_class,
+                timeout=client.timeout_seconds,
+            )
+        except DataSourceError as exc:
+            LOGGER.warning(
+                "%s: Nasdaq curl_cffi 抓取失败，改用 requests 重试: %s",
+                index_cfg.name,
+                exc,
+            )
+            return fetch_nasdaq_history(
+                client,
+                code,
+                index_cfg.start_date,
+                today,
+                asset_class=index_cfg.price_asset_class,
+            )
     if provider == "hsi":
         return fetch_hsi_index_history(client, code, index_cfg.start_date, today)
     if provider == "eastmoney":
@@ -1116,7 +1132,16 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - 补充数据不阻断主流程
         LOGGER.warning("外部参考数据抓取失败: %s", exc)
 
+    csindex_blocked = False
+    skipped_csindex: list[str] = []
     for index_cfg in selected:
+        if index_cfg.provider == "csindex" and csindex_blocked:
+            # 中证官网按 IP 有每日配额（约 7–10 个 index-perf 请求），一旦返回 403
+            # WAF 拦截页，本轮不再尝试其余中证指数，把时间留给其他数据源；
+            # 下次运行（新的 runner IP）按“数据最旧优先”继续补齐。
+            skipped_csindex.append(index_cfg.name)
+            LOGGER.info("跳过 %s：本轮中证官网已触发 WAF 403 限流", index_cfg.name)
+            continue
         try:
             if index_cfg.provider == "csindex":
                 _fetch_csindex_index(
@@ -1138,8 +1163,20 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - 单个指数失败不阻断其余指数
             failures += 1
             LOGGER.error("  %s 抓取失败: %s", index_cfg.name, exc)
+            if (
+                index_cfg.provider == "csindex"
+                and "403" in str(exc)
+                and "csindex.com.cn" in str(exc)
+            ):
+                csindex_blocked = True
 
     conn.close()
+    if skipped_csindex:
+        LOGGER.info(
+            "因中证官网限流跳过 %s 个指数（%s），下次运行会优先补齐",
+            len(skipped_csindex),
+            "、".join(skipped_csindex),
+        )
     if failures:
         LOGGER.warning("抓取完成，但有 %s 个任务失败", failures)
         return 1
