@@ -671,7 +671,7 @@ python test/probe_data_sources.py
 
 ### 12.1 云端每日自动更新（GitHub Actions）
 
-`.github/workflows/daily-update.yml` 每天北京时间约 06:30（22:30 UTC，美股收盘后）自动运行，不需要自己的电脑开机：
+`.github/workflows/daily-update.yml` 每天北京时间约 **06:30**（22:30 UTC，美股收盘后）与 **18:30**（10:30 UTC，A 股收盘后）各自动运行一次，不需要自己的电脑开机：
 
 1. 从 Actions 缓存恢复 `data/valtool.duckdb`（首次运行解压仓库里的 `seed/valtool.duckdb.gz`）；
 2. `python -m indexval.cli fetch` 抓取最新数据（单个数据源失败只警告，保留旧数据继续）；
@@ -685,6 +685,9 @@ python test/probe_data_sources.py
 - GitHub 的定时任务可能有几分钟到几十分钟延迟；公开仓库 Actions 免费且不限分钟数。
 - `seed/valtool.duckdb.gz` 只是首次引导用的数据库种子（由本地 `data/valtool.duckdb` 压缩）；之后的增量数据保存在 Actions 缓存里。缓存丢失时会重新从种子开始。
 - Actions 运行在海外服务器，中证/东方财富/蛋卷/国证等国内数据源可能限流或访问失败；失败时该指数保留旧值，报告照常生成并发布。可在 Actions 日志中查看每次抓取结果与告警。
+- **中证官网 WAF 按 IP 有每日请求配额**（实测一次运行约能成功 4–20 个 `index-perf` 请求，取决于 runner IP 是否已被用过）：一旦返回 403，本轮立即跳过其余 `csindex` 指数（熔断），不空耗时间；抓取顺序按“没有数据优先、数据最旧优先”，下一次运行（新的 runner IP）会继续补齐剩余指数。所以偶尔某个 A 股指数当天没更新是正常现象，下一轮会自动补上。
+- Nasdaq 接口在 Actions 上用普通 `requests` 容易读超时，已统一优先走 `curl_cffi`（Chrome TLS 指纹），失败再退回 `requests`；东方财富个股行业标签有缓存，常规运行 2–4 分钟完成。
+- Wisesheets（美股 ETF 分红历史）偶尔会返回不含数据的页面，此时保留上次的分红缓存，不影响其他指数。
 
 ### 12.2 本机定时更新（可选）
 
